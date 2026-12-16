@@ -11,6 +11,8 @@ export interface CallPanelProps {
   ttfwMs: number | null;
   audioUrl: string | null;
   error: ApiError | null;
+  /** True while a live call is active (Talk toggles to End call; the mic stays open between answers). */
+  inCall: boolean;
   input: string;
   onInputChange: (v: string) => void;
   onTypedSubmit: (text?: string) => void;
@@ -40,6 +42,14 @@ function MicIcon() {
       <rect x="9" y="3" width="6" height="11" rx="3" />
       <path d="M5 11a7 7 0 0 0 14 0" />
       <line x1="12" y1="18" x2="12" y2="21" />
+    </svg>
+  );
+}
+
+function HangupIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.5 15.5c5-4.6 12-4.6 17 0l-2.3 2.4-3.1-1.6-.8 1.6c-1.6-.5-3.1-.5-4.6 0l-.8-1.6-3.1 1.6z" />
     </svg>
   );
 }
@@ -101,10 +111,10 @@ function ErrorBanner({ error }: { error: ApiError }) {
 }
 
 export function CallPanel(props: CallPanelProps) {
-  const { phase, transcript, liveText, reply, record, ttfwMs, audioUrl, error, input, onInputChange, onTypedSubmit, onTalk, onReplay } = props;
+  const { phase, transcript, liveText, reply, record, ttfwMs, audioUrl, error, inCall, input, onInputChange, onTypedSubmit, onTalk, onReplay } = props;
   const listening = phase === "listening";
   const busy = phase === "transcribing" || phase === "thinking";
-  const locked = busy || listening;
+  const typeLocked = busy || listening || inCall;
 
   return (
     <section className="call-card">
@@ -118,7 +128,7 @@ export function CallPanel(props: CallPanelProps) {
         </div>
         <div className={"call-state call-state-" + phase}>
           <span className="state-dot" />
-          {PHASE_LABEL[phase]}
+          {inCall && phase === "listening" ? "On call · listening" : PHASE_LABEL[phase]}
         </div>
       </div>
 
@@ -130,8 +140,9 @@ export function CallPanel(props: CallPanelProps) {
             </div>
             <div className="stage-hint-quote">&ldquo;My AC is out &mdash; can someone come today?&rdquo;</div>
             <div className="stage-hint-sub">
-              Just speak &mdash; the transcript appears live as you talk, sends itself when you pause, and RingZero
-              asks Nexus Auto, books the slot, and speaks the answer. Or type it below.
+              Press Talk once and the call stays live: the transcript appears as you talk, sends itself when you
+              pause, and RingZero answers out loud. Keep talking for follow-ups &mdash; the mic reopens after every
+              answer until you tap End call. Or type it below.
             </div>
           </div>
         )}
@@ -154,15 +165,6 @@ export function CallPanel(props: CallPanelProps) {
                 &#9611;
               </span>
             </div>
-          </div>
-        )}
-
-        {listening && (
-          <div className="listening-row" data-testid="listening-row">
-            <span className="wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-            {liveText
-              ? "Listening — transcript updates live; sending when you pause"
-              : "Listening… say what the caller needs; sending when you pause"}
           </div>
         )}
 
@@ -203,27 +205,43 @@ export function CallPanel(props: CallPanelProps) {
           </div>
         )}
 
+        {listening && (
+          <div className="listening-row" data-testid="listening-row">
+            <span className="wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+            {liveText
+              ? "Listening — transcript updates live; sending when you pause"
+              : inCall
+                ? "Call live — listening… say your next question whenever you're ready; it sends when you pause"
+                : "Listening… say what the caller needs; sending when you pause"}
+          </div>
+        )}
+
         {error && <ErrorBanner error={error} />}
       </div>
 
       <div className="controls">
         <div className="talk-wrap">
           <button
-            className={"talk-btn" + (listening ? " is-listening" : "")}
+            className={"talk-btn" + (listening ? " is-listening" : "") + (inCall ? " is-incall" : "")}
             type="button"
             onClick={onTalk}
-            disabled={locked}
+            disabled={inCall ? false : busy}
             data-testid="talk-btn"
-            aria-busy={listening}
+            aria-busy={listening || undefined}
+            aria-pressed={inCall}
           >
             <span className="talk-ring" aria-hidden="true" />
-            <span className="talk-icon" aria-hidden="true"><MicIcon /></span>
-            <span className="talk-label">{listening ? "Listening" : "Talk"}</span>
+            <span className="talk-icon" aria-hidden="true">{inCall ? <HangupIcon /> : <MicIcon />}</span>
+            <span className="talk-label">{inCall ? "End call" : "Talk"}</span>
           </button>
           <div className="talk-caption" data-testid="talk-caption">
-            {listening
-              ? "Just speak — it sends itself the moment you pause."
-              : "Tap Talk, ask your question, and pause. It sends automatically."}
+            {inCall
+              ? listening
+                ? "Live call — speak whenever you're ready; it sends when you pause. End call hangs up."
+                : phase === "speaking"
+                  ? "Speaking — the mic reopens for your next question automatically."
+                  : "Live call — Nexus Auto is thinking… tap End call to hang up."
+              : "Tap Talk once: the call stays live, and the mic reopens after every answer."}
           </div>
         </div>
 
@@ -244,15 +262,15 @@ export function CallPanel(props: CallPanelProps) {
               onChange={(e) => onInputChange(e.target.value)}
               placeholder="My AC is out, can someone come today?"
               aria-label="Caller question"
-              disabled={locked}
+              disabled={typeLocked}
             />
-            <button className="send-btn" type="submit" disabled={locked || !input.trim()} data-testid="call-submit">
+            <button className="send-btn" type="submit" disabled={typeLocked || !input.trim()} data-testid="call-submit">
               Call &rarr;
             </button>
           </form>
           <div className="quick-row">
             {QUICK.map((q) => (
-              <button key={q} type="button" className="quick-chip" onClick={() => onTypedSubmit(q)} disabled={locked}>
+              <button key={q} type="button" className="quick-chip" onClick={() => onTypedSubmit(q)} disabled={typeLocked}>
                 {q}
               </button>
             ))}

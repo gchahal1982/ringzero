@@ -398,7 +398,13 @@ a { color: inherit; text-decoration: none; }
   animation: pulseRing 1.5s ease-out infinite;
 }
 .talk-btn.is-listening .talk-ring { border-color: rgba(255, 107, 94, 0.4); }
-.stop-square { width: 14px; height: 14px; border-radius: 3px; background: currentColor; }
+.talk-btn.is-incall .talk-label { font-size: 12.5px; letter-spacing: 0.02em; }
+.talk-btn.is-incall:not(.is-listening) {
+  background: radial-gradient(circle at 35% 30%, #6a2c38, #401a24 58%, #260f16);
+  color: #ffd9d3;
+  box-shadow: 0 0 0 1px rgba(255, 107, 94, 0.35), 0 10px 30px rgba(255, 107, 94, 0.12);
+}
+.talk-btn.is-incall:not(.is-listening) .talk-ring { border-color: rgba(255, 107, 94, 0.28); }
 .talk-caption { margin-top: 13px; color: var(--dim); font-size: 11.5px; line-height: 1.4; }
 
 .or-line {
@@ -655,7 +661,6 @@ a { color: inherit; text-decoration: none; }
   text-transform: uppercase;
 }
 .caret { display: inline-block; margin-left: 2px; color: var(--accent); animation: pulseDot 1s ease-in-out infinite; }
-.talk-btn.is-listening:disabled { filter: none; opacity: 1; cursor: default; }
 
 @media (max-width: 980px) {
   .app { padding: 18px 16px 36px; }

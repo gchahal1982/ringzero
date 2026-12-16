@@ -25,10 +25,19 @@ export default function App() {
   const [error, setError] = useState<ApiError | null>(null);
   const [input, setInput] = useState("");
   const [liveText, setLiveText] = useState("");
+  /** True from the first Talk click until the caller taps End call. */
+  const [inCall, setInCall] = useState(false);
 
   const sessionRef = useRef<LiveSttSession | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const startedAtRef = useRef<number | null>(null);
+  const inCallRef = useRef(false);
+  /** Incremented whenever a call starts or ends; stale async work checks it and stops. */
+  const callGenRef = useRef(0);
+  const hadTurnRef = useRef(false);
+  const liveStartedRef = useRef(false);
+  /** Latest beginListening, so the end-of-audio handler can reopen the mic for the next turn. */
+  const listenRef = useRef<(gen: number) => void>(() => {});
 
   const refreshState = useCallback(async () => {
     const s = await fetchState();
@@ -77,8 +86,24 @@ export default function App() {
     [],
   );
 
+  /** Hang up: stop the mic, stop playback, invalidate in-flight call work. */
+  const abortCall = useCallback(() => {
+    callGenRef.current += 1;
+    inCallRef.current = false;
+    setInCall(false);
+    const s = sessionRef.current;
+    sessionRef.current = null;
+    s?.cancel();
+    audioRef.current?.pause();
+    setLiveText("");
+  }, []);
+
+  /**
+   * One turn: Nexus Auto + tools + TTS. For a live call (gen defined) the reply audio plays,
+   * and when it ends the mic reopens automatically for the caller's next utterance.
+   */
   const runTurnRequest = useCallback(
-    async (text: string, sttMs: number | undefined) => {
+    async (text: string, sttMs: number | undefined, gen?: number) => {
       setPhase("thinking");
       setError(null);
       setReply("");
@@ -89,8 +114,6 @@ export default function App() {
       audioRef.current = null;
       try {
         const data: TurnResponse = await postTurn(text, sttMs);
-        setRecord(data.call);
-        setReply(data.call.reply);
         setState((prev) =>
           prev
             ? {
@@ -101,6 +124,22 @@ export default function App() {
               }
             : prev,
         );
+        // The caller hung up while Nexus Auto was thinking: the turn is logged, but don't
+        // resurrect the call UI or reopen the mic.
+        if (gen !== undefined && callGenRef.current !== gen) {
+          void refreshState();
+          return;
+        }
+        setRecord(data.call);
+        setReply(data.call.reply);
+        const resume = (): void => {
+          void refreshState();
+          if (gen !== undefined && inCallRef.current && callGenRef.current === gen) {
+            listenRef.current(gen); // continuous call: listen for the next thing the caller says
+          } else {
+            setPhase("done");
+          }
+        };
         if (data.audio) {
           startAudio(
             data.audio.base64,
@@ -111,28 +150,87 @@ export default function App() {
               }
               setPhase("speaking");
             },
-            () => {
-              setPhase("done");
-              void refreshState();
-            },
+            resume,
           );
         } else {
-          setPhase("done");
-          void refreshState();
+          resume();
         }
       } catch (err) {
         if (err instanceof ApiCallError) setError(err.info);
         else setError({ error: "network_error", message: err instanceof Error ? err.message : String(err) });
+        if (gen !== undefined) abortCall(); // a failed turn ends the live call; the banner explains why
         setPhase("error");
       }
     },
-    [refreshState, startAudio],
+    [refreshState, startAudio, abortCall],
   );
+
+  /** Open the mic for one caller utterance; auto-submit sends it and the turn handles the rest. */
+  const beginListening = useCallback(
+    (gen: number) => {
+      if (!inCallRef.current || callGenRef.current !== gen) return;
+      sessionRef.current?.cancel();
+      sessionRef.current = null;
+      setError(null);
+      setLiveText("");
+      liveStartedRef.current = false;
+      setPhase("listening");
+      const session = new LiveSttSession({
+        onText: (text) => {
+          if (callGenRef.current !== gen) return;
+          if (!liveStartedRef.current) {
+            liveStartedRef.current = true;
+            // Follow-up utterance started: clear the previous answer's bubbles while the live
+            // transcript fills in (the previous turn stays in the call log; telemetry stays visible).
+            setTranscript("");
+            setReply("");
+            setTtfwMs(null);
+            setAudioUrl(null);
+            audioRef.current = null;
+          }
+          setLiveText(text);
+        },
+        onAutoSubmit: ({ transcript: text, sttMs, speechEndAt }) => {
+          if (sessionRef.current === session) sessionRef.current = null;
+          if (callGenRef.current !== gen) return;
+          setLiveText("");
+          setTranscript(text);
+          hadTurnRef.current = true;
+          // Time-to-first-word starts when the caller's last speech frame ended.
+          startedAtRef.current = speechEndAt;
+          void runTurnRequest(text, sttMs, gen);
+        },
+        onNoSpeech: () => {
+          if (sessionRef.current === session) sessionRef.current = null;
+          if (callGenRef.current !== gen || !inCallRef.current) return;
+          setLiveText("");
+          // The call stays live after a quiet stretch: reopen the mic without needing another click.
+          listenRef.current(gen);
+        },
+        onError: (err) => {
+          if (sessionRef.current === session) sessionRef.current = null;
+          if (callGenRef.current !== gen) return;
+          setLiveText("");
+          abortCall();
+          setError(err);
+          setPhase("error");
+        },
+      });
+      sessionRef.current = session;
+      void session.start();
+    },
+    [runTurnRequest, abortCall],
+  );
+
+  useEffect(() => {
+    listenRef.current = beginListening;
+  }, [beginListening]);
 
   const submitTyped = useCallback(
     (text?: string) => {
       const t = (text ?? input).trim();
       if (!t) return;
+      if (inCallRef.current) return; // a live voice call owns the mic; hang up to type instead
       if (phase === "listening" || phase === "transcribing" || phase === "thinking") return;
       setInput("");
       startedAtRef.current = performance.now();
@@ -144,7 +242,13 @@ export default function App() {
   );
 
   const handleTalk = useCallback(() => {
-    if (phase === "listening" || phase === "transcribing" || phase === "thinking") return;
+    // While a call is live the same button hangs up; the mic stays open between answers.
+    if (inCallRef.current) {
+      abortCall();
+      setPhase(hadTurnRef.current ? "done" : "idle");
+      return;
+    }
+    if (phase === "transcribing" || phase === "thinking") return; // a typed turn is in flight
     setError(null);
     setTranscript("");
     setLiveText("");
@@ -154,37 +258,14 @@ export default function App() {
     setAudioUrl(null);
     audioRef.current?.pause();
     audioRef.current = null;
-    setPhase("listening");
-
-    const session = new LiveSttSession({
-      onText: (text) => setLiveText(text),
-      onAutoSubmit: ({ transcript: text, sttMs, speechEndAt }) => {
-        if (sessionRef.current === session) sessionRef.current = null;
-        setLiveText("");
-        setTranscript(text);
-        // Time-to-first-word starts when the caller's last speech frame ended.
-        startedAtRef.current = speechEndAt;
-        void runTurnRequest(text, sttMs);
-      },
-      onNoSpeech: () => {
-        if (sessionRef.current === session) sessionRef.current = null;
-        setLiveText("");
-        setPhase("idle");
-        setError({
-          error: "no_speech",
-          message: "I didn't hear anything — tap Talk and speak; it sends automatically when you pause.",
-        });
-      },
-      onError: (err) => {
-        if (sessionRef.current === session) sessionRef.current = null;
-        setLiveText("");
-        setError(err);
-        setPhase("error");
-      },
-    });
-    sessionRef.current = session;
-    void session.start();
-  }, [phase, runTurnRequest]);
+    hadTurnRef.current = false;
+    liveStartedRef.current = false;
+    const gen = callGenRef.current + 1;
+    callGenRef.current = gen;
+    inCallRef.current = true;
+    setInCall(true);
+    beginListening(gen);
+  }, [phase, abortCall, beginListening]);
 
   const replay = useCallback(() => {
     const a = audioRef.current;
@@ -241,6 +322,7 @@ export default function App() {
           ttfwMs={ttfwMs}
           audioUrl={audioUrl}
           error={error}
+          inCall={inCall}
           input={input}
           onInputChange={setInput}
           onTypedSubmit={submitTyped}
@@ -260,7 +342,8 @@ export default function App() {
         <div>
           Stack: Cartesia ink-2 streaming STT (transcript renders live; &ldquo;ink-whisper&rdquo; batch fallback) &rarr;
           Fireworks <b>Nexus Auto</b> LLM + tool calls (open-weights-only) &rarr; Cartesia sonic-3 (TTS), all via Cloudflare
-          Pages Functions holding the keys server-side. The mic sends when you pause &mdash; no Stop button.
+          Pages Functions holding the keys server-side. One Talk click starts a live call: the mic sends when you
+          pause and reopens after every answer until you tap End call.
         </div>
       </footer>
     </div>
