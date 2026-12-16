@@ -1,0 +1,33 @@
+{
+  "errors": [],
+  "title": "RingZero — Answer on the first ring",
+  "pills": "RingZero\nAI FRONT DESK\nNexus Auto live\nCartesia sonic-3 live\nGitHub ↗",
+  "hero": "FIREWORKS ULTRA-FAST BUILDATHON · STARTUP TRACK · NEXUS AUTO (OPEN WEIGHTS) | Answer on the first ring. | When your AC dies in July, you call three HVAC companies. Whoever answers wins the $8,000 job. RingZero answers every call, books the job, and never puts anyone on hold — and shows you the real latency, millisecond by millisecond. | THE MISSED-CALL MATH | One missed call | 1 lost job | Average HVAC job | $8,000 | RingZero | $299/mo | One recovered job pays for 26 months.",
+  "micStateListening": "LISTENING",
+  "mic": {
+    "transcript": "CALLER | My AC is out. Can someone come today?",
+    "reply": "RINGZERO AGENT | deepseek-v4p1-flash-1214-ultrafast | Booked · 2:00 PM – 4:00 PM | You're booked for 2:00 to 4:00 PM today. The text confirmation is on the way. | ▶ Replay | 4.0s audio",
+    "ttfw": "6.10s",
+    "breakdown": "STT | Cartesia | 370ms | NEXUS AUTO | tool call + reply | 3.95s | TTS | Cartesia sonic-3 | 788ms | TOKENS | served model | 485 · deepseek-v4p1-flash-1214-ultrafast",
+    "tools": [
+      "✓ | check_availability | 2026-12-16 | 2 windows open | 3ms",
+      "✓ | book_slot | 2:00 PM – 4:00 PM | booked | 228ms",
+      "✓ | send_sms | to caller | confirmation (simulated) | 0ms"
+    ],
+    "sms": "✉ | SMS confirmation | simulated in demo | Hi there — Apex Air & Heat has you booked Wed, Dec 16, 2:00 PM – 4:00 PM. We'll text when the tech is on the way.",
+    "recovered": "$8,000",
+    "wallMsToTtfwVisible": 6152,
+    "phaseAtCapture": "SPEAKING"
+  },
+  "logItems": 1,
+  "info": {
+    "transcript": "CALLER | What's your diagnostic fee?",
+    "reply": "RINGZERO AGENT | deepseek-v4p1-flash-1214-ultrafast | It's $89, and that's credited toward your repair. | ▶ Replay | 2.8s audio",
+    "ttfw": "2.96s",
+    "tools": [
+      "✓ | check_availability | 2026-12-16 | 1 window open | 4ms"
+    ],
+    "bookingChip": 0,
+    "recovered": "$8,000"
+  }
+}

@@ -31,6 +31,11 @@ rules/homepage, and measured API probes (below). No secrets or tokenized links a
   - Cartesia STT: POST `/v1/voice/cartesia/stt` multipart (`file`, `model=ink-whisper`, `language=en`) → 200 in **263–381 ms**; accepts 24 kHz WAV and **webm/opus** (Chrome MediaRecorder) — `"Yes, we can come today."` transcribed exactly.
 - **Cloudflare:** account `bd3fbe37a66521e496ea1b90f669f8b7` (VeerOne); Pages project `ringzero`; KV binding `DESK`; both secrets set; `GET /api/health` → `{ hasNexusKey: true, hasVoiceKey: true }`.
 
-## Live run log (measured only)
+## Live run log (measured only, after cap reset 2026-12-16 14:45:58 UTC)
 
-Updated after the first live run post-cap-reset — see `evidence/runs/` and the "Measured live run" section of `README.md`.
+- **CLI live call 14:54:29 UTC** (`evidence/runs/call-2026-12-16T14-54-29-856Z-099e7066.json` + `.wav`): reply "You're booked for 2:00 PM to 4:00 PM today. The text confirmation is on the way." · served `deepseek-v4p1-flash-1214-ultrafast` · tokens 492 (383 in / 109 out) · llm 2154ms · tts 881ms · server 3154ms · booked 2:00 PM – 4:00 PM · audio 5.06s.
+- **Deployed `POST /api/turn` 14:54:33 UTC** (`evidence/runs/deployed-call-2026-12-16T14-54-33-117Z.json` + `.wav`): HTTP 200 · 485 tokens · llm 1959ms · tts 880ms · server 3184ms · booked 2:00 PM – 4:00 PM · audio 4.13s.
+- **Live browser session 14:58 UTC** (`evidence/live-browser-session.json`, screenshots `evidence/screenshots/live-*.png`): mic call — STT 370ms, Nexus Auto 3.95s, TTS 788ms, time-to-first-word 6.10s, booked 2–4 PM, reply "You're booked for 2:00 to 4:00 PM today. The text confirmation is on the way."; typed info call — TTFF 2.96s, answer "$89, credited toward your repair", no booking; call log 2 entries, recovered $8,000.
+- **Earlier browser mic call 14:55 UTC**: STT 485ms, Nexus Auto 1.15s, TTS 741ms, TTFF 3.17s, booked 2–4 PM.
+- **Measured range**: Nexus Auto 1.2–4.0s · Cartesia TTS 0.6–1.2s · browser time-to-first-word 2.7–6.1s (typical ≈3s). Not sub-second — reported honestly on screen.
+- **KV note**: Cloudflare KV `list()` lagged the write during the first browser capture; fixed by also writing a `calls:recent` index key and merging the returned call client-side, so the call log shows immediately.

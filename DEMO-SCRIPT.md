@@ -41,7 +41,7 @@ Do: press **Talk** in the browser, say *"My AC is out, can someone come today?"*
 Narrate as it happens:
 - the transcript appears,
 - the agent answers out loud and the booked slot chip appears (e.g. *Booked · 2:00 PM – 4:00 PM*),
-- point at the **Time to first word** meter — say the measured number on screen (e.g. "zero point nine seconds"),
+- point at the **Time to first word** meter — read the measured number on screen (live runs 2026-12-16 measured 2.7–6.1s; Nexus Auto is 1.2–4.0s of that),
 - the tool timeline: `check_availability → book_slot(2:00 PM – 4:00 PM) ✓ → send_sms`,
 - the SMS confirmation card (say honestly: "the text is simulated in this demo"),
 - the Recovered revenue card flipping to **$8,000** and the Call log entry.
@@ -49,15 +49,15 @@ Narrate as it happens:
 Optional second call — type *"What's your diagnostic fee?"* → the agent answers without booking, showing it
 only books when there is a job.
 
-Then show the repo README / tests: `npx vitest run` — 30 passing.
+Then show the repo README / tests: `npx vitest run` — 31 passing.
 
 ## Beat 4 — "My favorite feature about Fireworks Nexus is…" (~30s)
 
-> My favorite feature about Fireworks Nexus is Auto — a spoken question gets routed and answered before I
-> finish a breath. One model name, and Nexus routed this call to an open model at over a thousand tokens a
-> second — [served model from the live run, e.g. deepseek-v4p1-flash-1214-ultrafast] — in [measured ms]
-> milliseconds; the response header told me exactly which model served the step. I never chose a model, and
-> the phone still got answered in [measured time-to-first-word].
+> My favorite feature about Fireworks Nexus is Auto — I never picked a model, and Nexus routed this call
+> to a Fireworks-hosted open-weight model, deepseek-v4p1-flash-1214-ultrafast, chosen per call by the router.
+> The x-firerouter-served-model header told me exactly which model served the step, with token usage and
+> latency — and a single turn still checked the calendar, booked 2–4 PM, queued the text confirmation and
+> spoke the answer back.
 
 ## Close (~10s)
 
@@ -68,7 +68,7 @@ Then show the repo README / tests: `npx vitest run` — 30 passing.
 - [ ] Dashboard warm: https://ringzero.pages.dev shows "Nexus Auto live" + "Cartesia sonic-3 live"
 - [ ] Demo calendar fresh for today (no leftover bookings blocking 2–4 PM) if you want the exact 2–4 PM line
 - [ ] Mic allowed; speakers audible in screen recording (system audio captured)
-- [ ] Know the actual served model + measured time-to-first-word from `evidence/runs/`
+- [ ] Know the actual served model + measured time-to-first-word from `evidence/live-browser-session.json` (live runs 2026-12-16: 2.7–6.1s, typical ≈3s)
 - [ ] Human speaker — you, natural, unscripted; no AI voiceover
 - [ ] No secrets on screen (no keychain, no .prism_key.txt, no terminal with env values)
 - [ ] Upload to HackerSquad with the repo + live links; keep a timestamped copy

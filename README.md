@@ -18,7 +18,24 @@ The dashboard is also the product surface: today's calendar, call log with trans
 
 ## How it uses Fireworks Nexus
 
-Every turn is served by **Nexus Auto** (`model: "auto"`, Fireworks-hosted open-weight models only) via the OpenAI-compatible Fireworks API. RingZero records the served model per turn from the `x-firerouter-served-model` response header, along with token usage (`body.usage`) and wall-clock latency — so the telemetry shows exactly which open model served the call and how fast. Measured live-run numbers are in [`evidence/`](evidence/).
+Every turn is served by **Nexus Auto** (`model: "auto"`, Fireworks-hosted open-weight models only) via the OpenAI-compatible Fireworks API. RingZero records the served model per turn from the `x-firerouter-served-model` response header, along with token usage (`body.usage`) and wall-clock latency — so the telemetry shows exactly which open model served the call and how fast.
+
+## Measured live run (2026-12-16, after the Nexus cap reset at 14:45:58 UTC)
+
+Everything below is from real live calls on the deployed stack; raw files are in [`evidence/`](evidence/).
+
+| Turn | Served model (Nexus Auto) | Tokens | Nexus Auto | Cartesia TTS | Cartesia STT | Browser time to first word | Outcome |
+|---|---|---|---|---|---|---|---|
+| CLI live call 14:54:29 UTC (`evidence/runs/call-…099e7066.json`) | `deepseek-v4p1-flash-1214-ultrafast` | 492 | 2.15s | 0.88s | — (typed) | — (CLI, no browser audio) | booked 2:00 PM – 4:00 PM · 5.06s audio |
+| Deployed `POST /api/turn` 14:54:33 UTC (`evidence/runs/deployed-call-…117Z.json`) | `deepseek-v4p1-flash-1214-ultrafast` | 485 | 1.96s | 0.88s | — | — | HTTP 200 · booked 2:00 PM – 4:00 PM · 4.13s audio |
+| Live browser mic call 14:58 UTC (`evidence/live-browser-session.json`) | `deepseek-v4p1-flash-1214-ultrafast` | 485 | 3.95s | 0.79s | 0.37s | **6.10s** | booked 2:00 PM – 4:00 PM |
+| Live browser typed call 14:58 UTC | `deepseek-v4p1-flash-1214-ultrafast` | — | 1.71s | 0.62s | — (typed) | **2.96s** | answered $89 diagnostic fee · no booking |
+
+An earlier browser mic call at 14:55 UTC measured **3.17s** time-to-first-word (STT 0.49s, Nexus Auto 1.15s, TTS 0.74s).
+
+**Honest read of the speed.** Across these live calls Nexus Auto took **1.2–4.0s** per turn and Cartesia sonic-3 added **0.6–1.2s**; browser-measured time-to-first-word ranged **2.7–6.1s** (typical ≈3s). That is the real performance on the event's Nexus Auto open-weight route — it is **not** sub-second, and the dashboard shows the measured number rather than claiming one. Nexus Auto did serve every call with a `deepseek-v4p1-flash-1214-ultrafast` open-weight model (`x-firerouter-served-model`), picked per call by the router.
+
+Live screenshots: `evidence/screenshots/live-mic.png` (mic booking), `evidence/screenshots/live-info.png` (typed fee question), `evidence/screenshots/pre-reset/rz-*.png` (pre-reset honest 429 cap state).
 
 ## Architecture
 

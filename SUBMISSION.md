@@ -46,7 +46,9 @@ KV. The SMS confirmation is simulated in-app (no SMS gateway). Time-to-first-wor
 from utterance submit to the audio element playing; STT / Nexus Auto / TTS timings are measured server-side.
 While the Nexus plan's rolling 5-hour usage cap is active, `/api/turn` returns 429 and the UI shows an honest
 "cap reached" banner — nothing is fabricated. Typed input is offered as an accessible alternative to the mic.
-Revenue math assumes an $8,000 average HVAC job. See `evidence/` for the real logs behind the measured numbers.
+Revenue math assumes an $8,000 average HVAC job. Measured live on 2026-12-16: browser time-to-first-word
+2.7–6.1s (Nexus Auto 1.2–4.0s + Cartesia TTS 0.6–1.2s + STT ~0.4s on mic calls) — the dashboard shows these
+measured values on screen; it is not sub-second and does not claim to be. See `evidence/` for the real logs.
 
 ## Required submission materials (rules §6) — status
 
