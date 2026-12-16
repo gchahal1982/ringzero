@@ -216,7 +216,8 @@ export default function App() {
           </h1>
           <p className="hero-sub">
             When your AC dies in July, you call three HVAC companies. Whoever answers wins the $8,000 job.
-            RingZero answers every call in under a second, books the job, and never puts anyone on hold.
+            RingZero answers every call, books the job, and never puts anyone on hold — and shows you the real
+            latency, millisecond by millisecond.
           </p>
         </div>
         <div className="hero-card">

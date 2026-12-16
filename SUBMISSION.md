@@ -8,7 +8,7 @@
 | Field | Value |
 |---|---|
 | Project name | **RingZero** |
-| Tagline | Answer on the first ring — an AI voice front desk that answers every call in under a second, books the job, and never puts anyone on hold. |
+| Tagline | Answer on the first ring — an AI voice front desk that answers every call, books the job, and never puts anyone on hold, with real latency measured on screen. |
 | Event | Fireworks Ultra-fast Buildathon (Dec 14–20, 2026) |
 | Track | **Startup** |
 | Model option | **Nexus Auto — open-weights-only** (Fireworks-hosted open models) |

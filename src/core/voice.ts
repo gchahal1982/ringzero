@@ -40,10 +40,18 @@ export function wavDurationSec(wav: Uint8Array): number | undefined {
   let byteRate: number | undefined;
   while (off + 8 <= wav.byteLength) {
     const id = String.fromCharCode(wav[off] ?? 0, wav[off + 1] ?? 0, wav[off + 2] ?? 0, wav[off + 3] ?? 0);
-    const size = dv.getUint32(off + 4, true);
+    let size = dv.getUint32(off + 4, true);
     if (id === "fmt " && off + 8 + 16 <= wav.byteLength) byteRate = dv.getUint32(off + 16, true);
-    if (id === "data") return byteRate && byteRate > 0 ? Number((size / byteRate).toFixed(2)) : undefined;
-    off += 8 + size + (size % 2);
+    const dataStart = off + 8;
+    if (id === "data") {
+      // Streaming WAVs (e.g. Cartesia/Lavf) use 0xFFFFFFFF placeholders for RIFF/data sizes
+      // and insert a LIST chunk before data — fall back to the real remaining byte count.
+      const available = wav.byteLength - dataStart;
+      if (size === 0xffffffff || size > available) size = available;
+      return byteRate && byteRate > 0 ? Number((size / byteRate).toFixed(2)) : undefined;
+    }
+    if (size === 0xffffffff) return undefined;
+    off = dataStart + size + (size % 2);
   }
   return undefined;
 }

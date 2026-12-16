@@ -23,11 +23,44 @@ export function makeWav(seconds: number, sampleRate = 24000): Uint8Array {
   return new Uint8Array(buf);
 }
 
+/** Streaming-style WAV: RIFF/data sizes 0xFFFFFFFF (as Cartesia/Lavf sends), with a LIST chunk before data. */
+function makeStreamingWav(seconds: number, sampleRate = 24000): Uint8Array {
+  const pcm = Math.round(seconds * sampleRate) * 2;
+  const buf = new ArrayBuffer(64 + pcm);
+  const dv = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  const w = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) bytes[off + i] = s.charCodeAt(i);
+  };
+  w(0, "RIFF");
+  dv.setUint32(4, 0xffffffff, true);
+  w(8, "WAVE");
+  w(12, "fmt ");
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true);
+  dv.setUint32(24, sampleRate, true);
+  dv.setUint32(28, sampleRate * 2, true);
+  dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true);
+  w(36, "LIST");
+  dv.setUint32(40, 12, true);
+  w(44, "INFOISFT");
+  w(56, "data");
+  dv.setUint32(60, 0xffffffff, true);
+  return bytes;
+}
+
 describe("voice: wavDurationSec", () => {
   it("computes duration from the WAV header", () => {
     expect(wavDurationSec(makeWav(1.5))).toBe(1.5);
     expect(wavDurationSec(new Uint8Array([1, 2, 3]))).toBeUndefined();
     expect(wavDurationSec(new Uint8Array(60))).toBeUndefined();
+  });
+
+  it("handles streaming WAV headers with 0xFFFFFFFF sizes and a LIST chunk", () => {
+    expect(wavDurationSec(makeStreamingWav(2.5))).toBe(2.5);
+    expect(wavDurationSec(makeStreamingWav(0.5))).toBe(0.5);
   });
 });
 

@@ -1,0 +1,99 @@
+{
+  "source": "deployed https://ringzero.pages.dev/api/turn",
+  "call": {
+    "id": "429d0e9f-1e3b-43eb-939e-80c9a8a79b5d",
+    "startedAt": "2026-12-16T14:46:47.191Z",
+    "transcript": "My AC is out, can someone come today?",
+    "reply": "I'm sorry about that — I've got you booked for today between 10:00 AM and 12:00 PM, and I'm texting you the confirmation now.",
+    "servedModel": "deepseek-v4p1-flash-1214-ultrafast",
+    "usage": {
+      "promptTokens": 379,
+      "completionTokens": 112,
+      "totalTokens": 491
+    },
+    "timings": {
+      "llmMs": 1763,
+      "ttsMs": 1127,
+      "serverMs": 3359
+    },
+    "toolCalls": [
+      {
+        "name": "check_availability",
+        "args": {
+          "date": "2026-12-16"
+        },
+        "result": {
+          "available": [
+            "10:00 AM – 12:00 PM",
+            "2:00 PM – 4:00 PM",
+            "4:00 PM – 6:00 PM"
+          ],
+          "booked": []
+        },
+        "ok": true,
+        "ms": 174,
+        "at": "2026-12-16T14:46:47.365Z"
+      },
+      {
+        "name": "book_slot",
+        "args": {
+          "slot": "10:00 AM – 12:00 PM"
+        },
+        "result": {
+          "ok": true,
+          "bookingId": "bk_429d0e9f"
+        },
+        "ok": true,
+        "ms": 290,
+        "at": "2026-12-16T14:46:49.418Z"
+      },
+      {
+        "name": "send_sms",
+        "args": {
+          "to": "caller"
+        },
+        "result": {
+          "ok": true,
+          "simulated": true,
+          "body": "Hi there — Apex Air & Heat has you booked Wed, Dec 16, 10:00 AM – 12:00 PM. We'll text when the tech is on the way."
+        },
+        "ok": true,
+        "ms": 0,
+        "at": "2026-12-16T14:46:49.418Z"
+      }
+    ],
+    "booking": {
+      "id": "bk_429d0e9f",
+      "slot": "10:00 AM – 12:00 PM",
+      "dateKey": "2026-12-16",
+      "dateLabel": "Wed, Dec 16",
+      "createdAt": "2026-12-16T14:46:49.128Z"
+    },
+    "sms": "Hi there — Apex Air & Heat has you booked Wed, Dec 16, 10:00 AM – 12:00 PM. We'll text when the tech is on the way.",
+    "outcome": "booked",
+    "audioDurationSec": 89478.49
+  },
+  "stats": {
+    "bookedJobs": 1,
+    "recoveredRevenue": 8000
+  },
+  "slots": [
+    {
+      "slot": "10:00 AM – 12:00 PM",
+      "available": false
+    },
+    {
+      "slot": "2:00 PM – 4:00 PM",
+      "available": true
+    },
+    {
+      "slot": "4:00 PM – 6:00 PM",
+      "available": true
+    }
+  ],
+  "audio": {
+    "mime": "audio/wav",
+    "durationSec": 89478.49,
+    "bytes": 296550
+  }
+}

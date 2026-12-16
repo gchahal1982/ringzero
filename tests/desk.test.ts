@@ -34,17 +34,18 @@ describe("business: dateParts + sms", () => {
   });
   it("availableSlots excludes booked slots", () => {
     const bookings: Booking[] = [{ id: "b1", slot: "2:00 PM – 4:00 PM", dateKey: "2026-12-16", dateLabel: "Wed, Dec 16", createdAt: "x" }];
-    expect(availableSlots(BUSINESS.slots, bookings)).toEqual(["10:00 AM – 12:00 PM", "4:00 PM – 6:00 PM"]);
+    expect(availableSlots(BUSINESS.slots, bookings)).toEqual(["4:00 PM – 6:00 PM"]);
   });
 });
 
 describe("desk: prompt + parsing", () => {
   it("system prompt lists only available slots and demands JSON", () => {
-    const p = buildSystemPrompt({ dateLabel: "Wed, Dec 16", available: ["10:00 AM – 12:00 PM", "4:00 PM – 6:00 PM"] });
+    const p = buildSystemPrompt({ dateLabel: "Wed, Dec 16", available: ["4:00 PM – 6:00 PM"] });
     expect(p).toContain("Apex Air & Heat");
-    expect(p).toContain("10:00 AM – 12:00 PM | 4:00 PM – 6:00 PM");
+    expect(p).toContain("4:00 PM – 6:00 PM");
     expect(p).not.toContain("2:00 PM – 4:00 PM");
     expect(p).toContain("Return ONLY a JSON object");
+    expect(p).toContain("book the FIRST available window");
   });
 
   it("extracts JSON from plain, fenced and prose-wrapped replies", () => {
@@ -130,7 +131,7 @@ describe("desk: runTurn", () => {
     expect(rec.timings.llmMs).toBe(220);
     const promptSeen = llm.requests[1]!;
     expect(promptSeen.some((m) => m.content.includes("Available windows today"))).toBe(true);
-    expect(promptSeen.some((m) => m.content.includes("10:00 AM – 12:00 PM, 4:00 PM – 6:00 PM"))).toBe(true);
+    expect(promptSeen.some((m) => m.content.includes("Available windows today: 4:00 PM – 6:00 PM"))).toBe(true);
     expect(await store.getBookings("2026-12-16")).toHaveLength(2);
   });
 
@@ -153,7 +154,7 @@ describe("desk: runTurn", () => {
 
   it("records an honest tts_failed error instead of failing the booking", async () => {
     const store = new MemoryStore();
-    const llm = stubLlm([{ content: bookingJson("10:00 AM – 12:00 PM") }]);
+    const llm = stubLlm([{ content: bookingJson("2:00 PM – 4:00 PM") }]);
     const result = await runTurn({
       transcript: "My AC is out, can someone come today?",
       deps: {

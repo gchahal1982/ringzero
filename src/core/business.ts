@@ -15,7 +15,7 @@ export const BUSINESS: BusinessProfile = {
   city: "Austin, TX",
   phone: "(512) 555-0148",
   timeZone: "America/Chicago",
-  slots: ["10:00 AM – 12:00 PM", "2:00 PM – 4:00 PM", "4:00 PM – 6:00 PM"],
+  slots: ["2:00 PM – 4:00 PM", "4:00 PM – 6:00 PM"],
   services: ["AC repair", "Heating repair", "Maintenance plans"],
   monthlyPrice: 299,
   avgJobValue: 8000,

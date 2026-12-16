@@ -1,8 +1,8 @@
 # RingZero
 
-**Answer on the first ring.** An AI voice front desk for local service businesses that picks up every call in under a second, books the job, and never puts anyone on hold.
+**Answer on the first ring.** An AI voice front desk for local service businesses that answers every call, books the job, and never puts anyone on hold — and shows you the real latency, millisecond by millisecond.
 
-> When your AC dies in July, you call three HVAC companies. Whoever answers wins the $8,000 job. RingZero answers every call in under a second, books the job, and never puts anyone on hold.
+> When your AC dies in July, you call three HVAC companies. Whoever answers wins the $8,000 job. RingZero picks up every call, books the job, and never puts anyone on hold.
 
 **Live demo:** https://ringzero.pages.dev — press **Talk**, ask *"My AC is out, can someone come today?"*, and watch (and hear) the answer, the booking, and the real latency numbers.
 
