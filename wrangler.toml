@@ -1,0 +1,19 @@
+# RingZero — Cloudflare Pages configuration.
+#
+# Dashboard: web/ (Vite + React + TS, built to web/dist).
+# API: functions/api/[[route]].ts -> src/api/router.ts (single catch-all).
+# No secrets live here: FIREWORKS_API_KEY and PRISM_API_KEY are set with
+#   wrangler pages secret put <NAME> --project-name ringzero
+
+name = "ringzero"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "web/dist"
+
+# Calls + bookings store (GET /api/state, POST /api/turn persistence).
+[[kv_namespaces]]
+binding = "DESK"
+id = "PLACEHOLDER"
+
+[vars]
+FIREWORKS_BASE_URL = "https://api.fireworks.ai"
+PRISM_BASE_URL = "https://prism.auraone.ai"

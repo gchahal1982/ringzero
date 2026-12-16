@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+web/dist/
+web/node_modules/
+coverage/
+.DS_Store
+logs/
+*.log
+*.tsbuildinfo
+evidence/raw/

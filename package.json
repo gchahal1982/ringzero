@@ -1,0 +1,18 @@
+{
+  "name": "ringzero",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RingZero — the AI front desk that answers every call before it rings. Fireworks Ultra-fast Buildathon 2026.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "call": "node dist/src/cli.js call"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
