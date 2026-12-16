@@ -1,0 +1,36 @@
+# FACTS — RingZero (Fireworks Ultra-fast Buildathon)
+
+Verified 2026-12-16 (PT). Sources: live mailbox via Composio Workgroup (`gchahal@auraone.ai`), the official
+rules/homepage, and measured API probes (below). No secrets or tokenized links are reproduced here.
+
+## Event
+
+- **Fireworks Ultra-fast Buildathon** — Fireworks AI × HackerSquad, online, **Dec 14–20 2026**.
+- Submissions due **Sun Dec 20 11:59 PM PT = Mon Dec 21 07:59 UTC**. HackerSquad form scheduled to open **Fri Dec 18**.
+- Tracks: Indie or Startup (solo or up to 5). Model options: Nexus Auto (open + closed) or **Nexus Auto — open-weights-only**.
+- Prizes: up to $100K. Startup open-weight stream: 1st $16,000 / 2nd $7,000 / 3rd $4,000. Token count/spend/savings earn **zero** judging points.
+- Required (§6): project overview; public GitHub repo; demo video on HackerSquad — **human speaker required, AI voiceover disqualifies**; builder/track info; redacted Nexus dashboard screenshot (models, usage/spend, estimated savings) + note; honest evidence; prior-work + AI-assistance disclosure; links live through judging.
+- Video beats (official /what-to-submit): (1) the problem; (2) walkthrough incl. how Fireworks Nexus was used with the coding agent + model option; (3) working demo with a real input; (4) say "My favorite feature about Fireworks Nexus is…" + an example from the build.
+
+## Registration state (from the live mailbox)
+
+- Registration **approved** — "Your Fireworks Ultra-fast Buildathon registration is approved!" (2026-12-11 22:46 UTC).
+- Registration mailbox: `gchahal@auraone.ai` (Nexus account email).
+- **Nexus Pass active** — "Welcome to Nexus Pass" (2026-12-15 01:39 UTC): free week of Nexus Pro through **Tue Dec 22 2026 23:59 UTC**, no card charge.
+- Today's organizer email (2026-12-16 09:42 UTC): **Builder Intro video due 7 PM PT today** → Nexus Reset; 100 intros keeps Ultra-fast on through Sunday.
+- **Human-only items (flag, not automated):** Builder Intro (7 PM PT today), demo video narration (Gurbaksh's real voice — AI voiceover disqualifies), redacted Nexus dashboard screenshot, final HackerSquad submission (form opens Dec 18).
+- Naming: `firstring.pages.dev` already belongs to an existing AI voice dispatch product — the product was named **RingZero** (`ringzero.pages.dev`, `gchahal1982/ringzero`).
+
+## Measured technical facts (2026-12-16 probes)
+
+- **Nexus Auto:** POST `https://api.fireworks.ai/inference/v1/chat/completions`, model `"auto"`. Served model from response header `x-firerouter-served-model`; usage from `body.usage`. A 1-token probe earlier in the day routed to `deepseek-v4p1-flash-1214-ultrafast`.
+- **Nexus rolling 5-hour usage cap** hit 2026-12-16: HTTP 429 `usage_limit_reached`, `resets_at = 1797432358` → **2026-12-16 14:45:58 UTC (6:45:58 AM PT)**.
+- **Prism voice lanes** (header `X-Prism-Key`; base `https://prism.auraone.ai`):
+  - Cartesia voices: GET `/v1/voice/cartesia/voices` → 200 in ~345 ms. Selected **Jocelyn — Receptionist (Realistic)**, id `6c6e47ac-862e-45ed-9c18-4b5882baa605`.
+  - Cartesia TTS: POST `/v1/voice/cartesia/tts/bytes` with `model_id: "sonic-3"` and `output_format: { container: "wav", sample_rate: 24000, encoding: "pcm_s16le" }` (encoding is required; omitting it → provider 400). `"Yes, we can come today."` → 200 `audio/wav` in **407 ms**; a 2-sentence reply ~590–900 ms. `/tts/sse` first chunk 460–590 ms (not needed for single-shot playback).
+  - Cartesia STT: POST `/v1/voice/cartesia/stt` multipart (`file`, `model=ink-whisper`, `language=en`) → 200 in **263–381 ms**; accepts 24 kHz WAV and **webm/opus** (Chrome MediaRecorder) — `"Yes, we can come today."` transcribed exactly.
+- **Cloudflare:** account `bd3fbe37a66521e496ea1b90f669f8b7` (VeerOne); Pages project `ringzero`; KV binding `DESK`; both secrets set; `GET /api/health` → `{ hasNexusKey: true, hasVoiceKey: true }`.
+
+## Live run log (measured only)
+
+Updated after the first live run post-cap-reset — see `evidence/runs/` and the "Measured live run" section of `README.md`.
