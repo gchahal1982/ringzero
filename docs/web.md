@@ -10,7 +10,8 @@ Pages Function: `functions/api/[[route]].ts` re-exports `onRequest` from `src/ap
 |---|---|---|
 | `/api/health` | GET | `{ ok, hasNexusKey, hasVoiceKey, model: "auto", voice: "cartesia/sonic-3", business }` — booleans only, never key values |
 | `/api/state` | GET | `{ ok, business, date: { dateKey, dateLabel }, slots: [{ slot, available }], bookings, calls, stats: { bookedJobs, recoveredRevenue } }` (KV `DESK`, capped at 20 latest calls) |
-| `/api/stt` | POST | Raw audio body (`audio/webm`, `audio/wav`, `audio/ogg`, `audio/mpeg`; ≤ 8 MB) → Prism Cartesia STT (`ink-whisper`) → `{ ok, text, sttMs, durationSec }` |
+| `/api/stt/token` | POST | Mints a short-lived (300 s) Cartesia access token via Prism (`grants: { stt: true }`, `Cartesia-Version: 2026-08-14`) → `{ ok, token, expiresIn, model: "ink-2", cartesiaVersion, sampleRateMin: 8000, sampleRateMax: 48000 }`. The Prism key never leaves the server; the token only opens STT connections. No request body. |
+| `/api/stt` | POST | Raw audio body (`audio/webm`, `audio/wav`, `audio/ogg`, `audio/mpeg`; ≤ 8 MB) → Prism Cartesia STT (`ink-whisper` batch; used by the CLI `--audio` path and as the browser fallback when the STT WebSocket cannot open) → `{ ok, text, sttMs, durationSec }` |
 | `/api/turn` | POST | `{ transcript, sttMs? }` (transcript 1..800 chars) → Nexus Auto JSON decision → tools → Cartesia TTS → `{ ok, call, audio: { base64, mime, durationSec } \| null, stats, slots }` |
 
 All responses are JSON. Bad bodies → 400 / 413. CORS is **same-origin only** (a cross-site `Origin` → 403; no
@@ -90,15 +91,24 @@ freshly-set secret still reads false.
 
 ## Dashboard behavior (`web/`)
 
-- **Talk**: `getUserMedia` + `MediaRecorder` records audio; Stop (or a 15 s auto-stop) uploads the blob to
-  `/api/stt`; the transcript is shown and sent to `/api/turn`. Mic errors are shown in a banner; typing is the
-  accessible alternative.
+- **Talk (auto-send, no Stop button)**: one click calls `getUserMedia` and captures 16 kHz mono PCM via an
+  `AudioWorklet` (ScriptProcessor fallback). `LiveSttSession` (`web/src/lib/liveStt.ts`) does three things at once:
+  (1) streams binary PCM chunks over a Cartesia STT WebSocket (`ink-2`, `pcm_s16le`, `cartesia_version=2026-08-14`)
+  authenticated with a 5-minute STT-only access token from `/api/stt/token` — transcript chunks
+  (`type: "transcript", is_final: true`) render live in the Caller bubble while the caller speaks;
+  (2) runs `VadDetector` (adaptive RMS voice-activity detection) — after 850 ms of silence below threshold it sends
+  `finalize` to the socket, waits for the last chunk, and auto-submits the transcript to `/api/turn` (15 s
+  monologue cap; 8 s no-speech cancel → idle hint); (3) keeps the PCM for a batch fallback — if the token or socket
+  fails, the buffered WAV is posted to `/api/stt` when the caller pauses and auto-send still works (without live
+  partials). Mic errors show in a banner; typing is the accessible alternative and is locked while listening.
 - **Typed call**: the input + `Call →` (or the quick example chips) submit the text straight to `/api/turn`.
-- **Telemetry**: `Time to first word` is measured in the browser from the submit instant (Talk ▸ Stop, or Call
-  click) to the audio element's first `playing` event — so it includes upload + STT (for mic) + Nexus Auto +
-  TTS. Server timings come back in `call.timings` (`sttMs`, `llmMs`, `ttsMs`, `serverMs`); the served model
-  and token usage come from the Nexus response. Tool calls render as a timeline; the SMS card is labeled
-  "simulated in demo".
+- **Telemetry**: `Time to first word` is measured in the browser from the caller's last spoken frame (VAD
+  `lastSpeechAt`, so it includes the ~0.85 s silence-detection window; for typed calls, the Call click) to the audio
+  element's first `playing` event — so it includes finalize + STT + Nexus Auto + TTS. Server timings come back in
+  `call.timings` (`sttMs`, `llmMs`, `ttsMs`, `serverMs`); with streaming STT `sttMs` is `finalize` → last
+  transcript chunk (partials already arrived during speech), while the batch fallback reports the full `/api/stt`
+  call. The served model and token usage come from the Nexus response. Tool calls render as a timeline; the SMS card
+  is labeled "simulated in demo".
 - **Side panel**: recovered revenue (`bookings × $8,000`, says "assumes a $8,000 average HVAC job"), today's
   calendar (open/booked), and the call log (transcript, outcome badge, served model).
 - **Static preview** (Pages unreachable): the page still renders; health shows "connecting…" and an error

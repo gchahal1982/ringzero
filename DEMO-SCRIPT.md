@@ -27,19 +27,22 @@ Show: the hero ("Answer on the first ring.") and the missed-call math card ($8,0
 ## Beat 2 — Walkthrough and how Nexus is used (~45s)
 
 > RingZero is an AI voice front desk. You press Talk and say a question — the audio is transcribed by
-> Cartesia ink-whisper, then Fireworks Nexus Auto — model "auto", open-weights-only routing — reads the
-> caller's words and makes the booking decision through my tools. Cartesia sonic-3 speaks the answer back.
-> The keys stay server-side in Cloudflare Pages Functions. Every turn records which model Nexus routed to,
-> from the x-firerouter-served-model header, plus latency and tokens.
+> Cartesia ink-2 streams the transcript live while the caller talks, then Fireworks Nexus Auto — model "auto",
+> open-weights-only routing — reads the caller's words and makes the booking decision through my tools. When the
+> caller pauses for about a second, the turn sends itself — no Stop button. Cartesia sonic-3 speaks the answer
+> back. The keys stay server-side in Cloudflare Pages Functions; the browser only ever gets a five-minute STT-only
+> token. Every turn records which model Nexus routed to, from the x-firerouter-served-model header, plus latency
+> and tokens.
 
 Show: scroll to the tool-call timeline and the telemetry strip; point at "Nexus Auto" and the served-model chip.
 
 ## Beat 3 — Working demo with a real input (~75s)
 
-Do: press **Talk** in the browser, say *"My AC is out, can someone come today?"* — tap **Stop**.
+Do: press **Talk** in the browser and say *"My AC is out, can someone come today?"* — then pause and don't touch anything. The transcript streams live while you talk, and the turn sends itself on the pause (there is no Stop button).
 
 Narrate as it happens:
-- the transcript appears,
+- the Caller bubble fills in live while you are still speaking ("My" → "My AC's out" → "My AC's out, can someone come…"),
+- you pause for about a second and it sends itself — no click,
 - the agent answers out loud and the booked slot chip appears (e.g. *Booked · 2:00 PM – 4:00 PM*),
 - point at the **Time to first word** meter — read the measured number on screen (live runs 2026-12-16 measured 2.7–6.1s; Nexus Auto is 1.2–4.0s of that),
 - the tool timeline: `check_availability → book_slot(2:00 PM – 4:00 PM) ✓ → send_sms`,
@@ -49,7 +52,7 @@ Narrate as it happens:
 Optional second call — type *"What's your diagnostic fee?"* → the agent answers without booking, showing it
 only books when there is a job.
 
-Then show the repo README / tests: `npx vitest run` — 31 passing.
+Then show the repo README / tests: `npx vitest run` — 35 passing (root; 11 more in `web/`).
 
 ## Beat 4 — "My favorite feature about Fireworks Nexus is…" (~30s)
 
@@ -68,7 +71,8 @@ Then show the repo README / tests: `npx vitest run` — 31 passing.
 - [ ] Dashboard warm: https://ringzero.pages.dev shows "Nexus Auto live" + "Cartesia sonic-3 live"
 - [ ] Demo calendar fresh for today (no leftover bookings blocking 2–4 PM) if you want the exact 2–4 PM line
 - [ ] Mic allowed; speakers audible in screen recording (system audio captured)
-- [ ] Know the actual served model + measured time-to-first-word from `evidence/live-browser-session.json` (live runs 2026-12-16: 2.7–6.1s, typical ≈3s)
+- [ ] Say the sentence, then just pause (~1s) — the turn auto-sends and the live transcript fills in while you speak (no Stop button exists)
+- [ ] Know the actual served model + measured time-to-first-word from `evidence/live-browser-autosend.json` (one-click auto-send 15:21 UTC: 4.16s incl. ~0.85s silence detection; live chunks at 3.0–4.1s; live runs 2026-12-16: 2.7–6.1s, typical ≈3s)
 - [ ] Human speaker — you, natural, unscripted; no AI voiceover
 - [ ] No secrets on screen (no keychain, no .prism_key.txt, no terminal with env values)
 - [ ] Upload to HackerSquad with the repo + live links; keep a timestamped copy

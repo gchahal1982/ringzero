@@ -1,0 +1,89 @@
+{
+  "errors": [],
+  "snapshots": [
+    {
+      "t": 2979,
+      "live": "CALLER LIVE My▋"
+    },
+    {
+      "t": 3473,
+      "live": "CALLER LIVE My AC's out▋"
+    },
+    {
+      "t": 4082,
+      "live": "CALLER LIVE My AC's out, can someone come▋"
+    }
+  ],
+  "caps": {
+    "secure": true,
+    "mediaDevices": true,
+    "audioWorklet": true,
+    "ws": true
+  },
+  "midListening": {
+    "t": 2979,
+    "live": "CALLER LIVE My▋",
+    "state": "LISTENING",
+    "row": "Listening — transcript updates live; sending when you pause",
+    "label": "Listening",
+    "disabled": true
+  },
+  "autosend": {
+    "clickedOnce": true,
+    "liveTranscriptSeenAtMs": 2979,
+    "liveSnapshots": [
+      {
+        "t": 2979,
+        "text": "CALLER LIVE My▋"
+      },
+      {
+        "t": 3473,
+        "text": "CALLER LIVE My AC's out▋"
+      },
+      {
+        "t": 4082,
+        "text": "CALLER LIVE My AC's out, can someone come▋"
+      }
+    ],
+    "midListening": {
+      "t": 2979,
+      "live": "CALLER LIVE My▋",
+      "state": "LISTENING",
+      "row": "Listening — transcript updates live; sending when you pause",
+      "label": "Listening",
+      "disabled": true
+    },
+    "talkLabelWhileListening": "Listening",
+    "talkButtonDisabledWhileListening": true,
+    "listeningRowText": "Listening — transcript updates live; sending when you pause",
+    "sawStopLabelInUi": true,
+    "replySeenAtMs": 7393,
+    "ttfwVisibleAtMs": 7515,
+    "autosubmittedWithoutAnotherClick": true
+  },
+  "mic": {
+    "transcript": "CALLER | My AC's out, can someone come today?",
+    "reply": "RINGZERO AGENT | deepseek-v4p1-flash-1214-ultrafast | Booked · 2:00 PM – 4:00 PM | You're booked for 2:00 to 4:00 PM today. The text confirmation is on the way. | ▶ Replay | 4.4s audio",
+    "ttfw": "4.16s",
+    "breakdown": "STT | Cartesia | 105ms | NEXUS AUTO | tool call + reply | 1.08s | TTS | Cartesia sonic-3 | 997ms | TOKENS | served model | 485 · deepseek-v4p1-flash-1214-ultrafast",
+    "tools": [
+      "✓ | check_availability | 2026-12-16 | 2 windows open | 5ms",
+      "✓ | book_slot | 2:00 PM – 4:00 PM | booked | 230ms",
+      "✓ | send_sms | to caller | confirmation (simulated) | 0ms"
+    ],
+    "sms": "✉ | SMS confirmation | simulated in demo | Hi there — Apex Air & Heat has you booked Wed, Dec 16, 2:00 PM – 4:00 PM. We'll text when the tech is on the way.",
+    "recovered": "$8,000",
+    "phaseAtCapture": "CALL COMPLETE",
+    "logItems": 1
+  },
+  "logItems": 1,
+  "info": {
+    "transcript": "CALLER | What's your diagnostic fee?",
+    "reply": "RINGZERO AGENT | deepseek-v4p1-flash-1214-ultrafast | It's $89, and that's credited toward your repair. | ▶ Replay | 3.4s audio",
+    "ttfw": "2.82s",
+    "tools": [
+      "✓ | check_availability | 2026-12-16 | 1 window open | 6ms"
+    ],
+    "bookingChip": 0
+  }
+}

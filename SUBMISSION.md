@@ -25,12 +25,14 @@
 wins the $8,000 job; the other two just paid for a missed call. Local service businesses — HVAC, plumbing,
 electrical — live or die by the phone, and they miss a large share of calls.
 
-**What RingZero does.** RingZero is an AI voice front desk for those businesses. A caller presses Talk (or
-calls the line) and asks a question: "My AC is out, can someone come today?" Audio is transcribed by Cartesia
-ink-whisper, Fireworks **Nexus Auto** (`model: "auto"`, Fireworks-hosted open-weight models) reads the
-caller's words and returns a short spoken answer plus a structured decision for the booking tools, the server
-runs `check_availability` → `book_slot` → `send_sms`, and Cartesia **sonic-3** speaks the reply back. The
-dashboard shows the transcript, the agent's reply, the real **time-to-first-word** meter, per-step latency
+**What RingZero does.** RingZero is an AI voice front desk for those businesses. A caller presses Talk once
+(or calls the line) and asks a question: "My AC is out, can someone come today?" Cartesia **ink-2** streams the
+transcript live over a WebSocket (via a 5-minute, STT-only token minted server-side) while the caller talks; a
+local voice-activity detector hears the pause and sends the turn automatically — there is no Stop button.
+Fireworks **Nexus Auto** (`model: "auto"`, Fireworks-hosted open-weight models) reads the caller's words and
+returns a short spoken answer plus a structured decision for the booking tools, the server runs
+`check_availability` → `book_slot` → `send_sms`, and Cartesia **sonic-3** speaks the reply back. The dashboard
+shows the live transcript, the agent's reply, the real **time-to-first-word** meter, per-step latency
 (STT / Nexus Auto / TTS), the served model from the `x-firerouter-served-model` header, token usage, a
 tool-call timeline, the booked slot, the SMS confirmation, a call log, and a recovered-revenue counter
 (`$299/mo`; one recovered `$8,000` job pays for 26 months).
@@ -41,14 +43,18 @@ build itself is agent-driven: opencode + deepseek harnesses routed through Nexus
 orchestrating coding agent, with an orchestrating agent and subagents writing the repo. Keys live only as
 Cloudflare Pages secrets in the Pages Function; nothing is exposed to the client.
 
-**Honest limits.** Apex Air & Heat is a fictional demo business; its calendar is today's three demo windows in
-KV. The SMS confirmation is simulated in-app (no SMS gateway). Time-to-first-word is measured in the browser
-from utterance submit to the audio element playing; STT / Nexus Auto / TTS timings are measured server-side.
+**Honest limits.** Apex Air & Heat is a fictional demo business; its calendar is today's two demo windows
+(2–4 PM, 4–6 PM) in KV. The SMS confirmation is simulated in-app (no SMS gateway). Time-to-first-word is
+measured in the browser from the caller's last spoken frame (including the ~0.85s end-of-speech silence window)
+to the audio element playing; STT / Nexus Auto / TTS timings are measured per call (with streaming STT, `sttMs`
+is finalize → last transcript chunk; the batch fallback reports the full `/api/stt` call).
 While the Nexus plan's rolling 5-hour usage cap is active, `/api/turn` returns 429 and the UI shows an honest
 "cap reached" banner — nothing is fabricated. Typed input is offered as an accessible alternative to the mic.
 Revenue math assumes an $8,000 average HVAC job. Measured live on 2026-12-16: browser time-to-first-word
-2.7–6.1s (Nexus Auto 1.2–4.0s + Cartesia TTS 0.6–1.2s + STT ~0.4s on mic calls) — the dashboard shows these
-measured values on screen; it is not sub-second and does not claim to be. See `evidence/` for the real logs.
+2.7–6.1s, including a one-click auto-send run at 4.16s (silence detection ~0.85s + STT finalize 0.11s + Nexus
+Auto 1.08s + TTS 1.00s), with live transcript chunks rendering at 3.0–4.1s while the caller was still speaking —
+the dashboard shows these measured values on screen; it is not sub-second and does not claim to be. See
+`evidence/` for the real logs.
 
 ## Required submission materials (rules §6) — status
 
