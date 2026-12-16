@@ -1,0 +1,72 @@
+{
+  "id": "099e7066-14c6-4ef9-adc2-844bdfed6a86",
+  "startedAt": "2026-12-16T14:54:29.856Z",
+  "transcript": "My AC is out, can someone come today?",
+  "reply": "You're booked for 2:00 PM to 4:00 PM today. The text confirmation is on the way.",
+  "servedModel": "deepseek-v4p1-flash-1214-ultrafast",
+  "usage": {
+    "promptTokens": 383,
+    "completionTokens": 109,
+    "totalTokens": 492
+  },
+  "timings": {
+    "llmMs": 2154,
+    "ttsMs": 881,
+    "serverMs": 3154
+  },
+  "toolCalls": [
+    {
+      "name": "check_availability",
+      "args": {
+        "date": "2026-12-16"
+      },
+      "result": {
+        "available": [
+          "2:00 PM – 4:00 PM",
+          "4:00 PM – 6:00 PM"
+        ],
+        "booked": []
+      },
+      "ok": true,
+      "ms": 0,
+      "at": "2026-12-16T14:54:29.857Z"
+    },
+    {
+      "name": "book_slot",
+      "args": {
+        "slot": "2:00 PM – 4:00 PM"
+      },
+      "result": {
+        "ok": true,
+        "bookingId": "bk_099e7066"
+      },
+      "ok": true,
+      "ms": 0,
+      "at": "2026-12-16T14:54:32.011Z"
+    },
+    {
+      "name": "send_sms",
+      "args": {
+        "to": "caller"
+      },
+      "result": {
+        "ok": true,
+        "simulated": true,
+        "body": "Hi there — Apex Air & Heat has you booked Wed, Dec 16, 2:00 PM – 4:00 PM. We'll text when the tech is on the way."
+      },
+      "ok": true,
+      "ms": 0,
+      "at": "2026-12-16T14:54:32.011Z"
+    }
+  ],
+  "booking": {
+    "id": "bk_099e7066",
+    "slot": "2:00 PM – 4:00 PM",
+    "dateKey": "2026-12-16",
+    "dateLabel": "Wed, Dec 16",
+    "createdAt": "2026-12-16T14:54:32.011Z"
+  },
+  "sms": "Hi there — Apex Air & Heat has you booked Wed, Dec 16, 2:00 PM – 4:00 PM. We'll text when the tech is on the way.",
+  "outcome": "booked",
+  "audioDurationSec": 5.06
+}

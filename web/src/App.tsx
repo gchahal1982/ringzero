@@ -32,7 +32,19 @@ export default function App() {
 
   const refreshState = useCallback(async () => {
     const s = await fetchState();
-    if (s) setState(s);
+    if (!s) return;
+    setState((prev) => {
+      if (!prev) return s;
+      // Calls created in this browser session may lag behind KV propagation for a moment;
+      // keep them until the server catches up (deduped by id).
+      const known = new Set(s.calls.map((c) => c.id));
+      const pending = prev.calls.filter((c) => !known.has(c.id));
+      if (pending.length === 0) return s;
+      return {
+        ...s,
+        calls: [...s.calls, ...pending].sort((a, b) => (a.startedAt < b.startedAt ? 1 : -1)).slice(0, 20),
+      };
+    });
   }, []);
 
   useEffect(() => {
@@ -79,7 +91,16 @@ export default function App() {
         const data: TurnResponse = await postTurn(text, sttMs);
         setRecord(data.call);
         setReply(data.call.reply);
-        setState((prev) => (prev ? { ...prev, stats: data.stats, slots: data.slots } : prev));
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                stats: data.stats,
+                slots: data.slots,
+                calls: [data.call, ...prev.calls.filter((c) => c.id !== data.call.id)].slice(0, 20),
+              }
+            : prev,
+        );
         if (data.audio) {
           startAudio(
             data.audio.base64,

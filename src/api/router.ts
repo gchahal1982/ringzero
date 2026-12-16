@@ -63,6 +63,16 @@ function kvStore(kv: KVLike): DeskStore {
       return [];
     }
   }
+  async function readIndex(): Promise<CallRecord[]> {
+    try {
+      const raw = await kv.get("calls:recent");
+      if (!raw) return [];
+      const arr: unknown = JSON.parse(raw);
+      return Array.isArray(arr) ? (arr as CallRecord[]) : [];
+    } catch {
+      return [];
+    }
+  }
   return {
     getBookings,
     async addBooking(booking: Booking): Promise<void> {
@@ -72,8 +82,21 @@ function kvStore(kv: KVLike): DeskStore {
     },
     async addCall(call: CallRecord): Promise<void> {
       await kv.put("call:" + call.id, JSON.stringify(call));
+      // Keep a small same-key index so the call log is readable immediately after a call
+      // (KV list() can lag behind writes for a short while).
+      try {
+        const index = await readIndex();
+        const next = [call, ...index.filter((c) => c.id !== call.id)]
+          .sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))
+          .slice(0, 20);
+        await kv.put("calls:recent", JSON.stringify(next));
+      } catch {
+        // index is best-effort; listCalls falls back to list(prefix "call:")
+      }
     },
     async listCalls(): Promise<CallRecord[]> {
+      const index = await readIndex();
+      if (index.length > 0) return index.slice(0, 20);
       const calls: CallRecord[] = [];
       try {
         const listed = await kv.list({ prefix: "call:" });
