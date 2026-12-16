@@ -12,7 +12,7 @@ pages_build_output_dir = "web/dist"
 # Calls + bookings store (GET /api/state, POST /api/turn persistence).
 [[kv_namespaces]]
 binding = "DESK"
-id = "PLACEHOLDER"
+id = "41a7bbe5046c49a990bc2c728fe586a9"
 
 [vars]
 FIREWORKS_BASE_URL = "https://api.fireworks.ai"
