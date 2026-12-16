@@ -28,7 +28,9 @@ electrical — live or die by the phone, and they miss a large share of calls.
 **What RingZero does.** RingZero is an AI voice front desk for those businesses. A caller presses Talk once
 (or calls the line) and asks a question: "My AC is out, can someone come today?" Cartesia **ink-2** streams the
 transcript live over a WebSocket (via a 5-minute, STT-only token minted server-side) while the caller talks; a
-local voice-activity detector hears the pause and sends the turn automatically — there is no Stop button.
+local voice-activity detector hears the pause and sends the turn automatically — there is no Stop button. The
+call stays live: after each spoken answer the mic reopens by itself, so the caller can keep asking follow-ups
+without pressing Talk again, until they tap **End call**.
 Fireworks **Nexus Auto** (`model: "auto"`, Fireworks-hosted open-weight models) reads the caller's words and
 returns a short spoken answer plus a structured decision for the booking tools, the server runs
 `check_availability` → `book_slot` → `send_sms`, and Cartesia **sonic-3** speaks the reply back. The dashboard
@@ -52,9 +54,9 @@ While the Nexus plan's rolling 5-hour usage cap is active, `/api/turn` returns 4
 "cap reached" banner — nothing is fabricated. Typed input is offered as an accessible alternative to the mic.
 Revenue math assumes an $8,000 average HVAC job. Measured live on 2026-12-16: browser time-to-first-word
 2.7–6.1s, including a one-click auto-send run at 4.16s (silence detection ~0.85s + STT finalize 0.11s + Nexus
-Auto 1.08s + TTS 1.00s), with live transcript chunks rendering at 3.0–4.1s while the caller was still speaking —
-the dashboard shows these measured values on screen; it is not sub-second and does not claim to be. See
-`evidence/` for the real logs.
+Auto 1.08s + TTS 1.00s), with live transcript chunks rendering at 3.0–4.1s while the caller was still speaking,
+and a continuous-call run (one Talk click, two turns, End call) at 4.36s / 4.42s — the dashboard shows these
+measured values on screen; it is not sub-second and does not claim to be. See `evidence/` for the real logs.
 
 ## Required submission materials (rules §6) — status
 

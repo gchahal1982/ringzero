@@ -91,17 +91,27 @@ freshly-set secret still reads false.
 
 ## Dashboard behavior (`web/`)
 
-- **Talk (auto-send, no Stop button)**: one click calls `getUserMedia` and captures 16 kHz mono PCM via an
-  `AudioWorklet` (ScriptProcessor fallback). `LiveSttSession` (`web/src/lib/liveStt.ts`) does three things at once:
-  (1) streams binary PCM chunks over a Cartesia STT WebSocket (`ink-2`, `pcm_s16le`, `cartesia_version=2026-08-14`)
-  authenticated with a 5-minute STT-only access token from `/api/stt/token` — transcript chunks
-  (`type: "transcript", is_final: true`) render live in the Caller bubble while the caller speaks;
-  (2) runs `VadDetector` (adaptive RMS voice-activity detection) — after 850 ms of silence below threshold it sends
-  `finalize` to the socket, waits for the last chunk, and auto-submits the transcript to `/api/turn` (15 s
-  monologue cap; 8 s no-speech cancel → idle hint); (3) keeps the PCM for a batch fallback — if the token or socket
-  fails, the buffered WAV is posted to `/api/stt` when the caller pauses and auto-send still works (without live
-  partials). Mic errors show in a banner; typing is the accessible alternative and is locked while listening.
-- **Typed call**: the input + `Call →` (or the quick example chips) submit the text straight to `/api/turn`.
+- **Talk = start a live call (auto-send, continuous, End call to hang up)**: one click calls `getUserMedia` and
+  captures 16 kHz mono PCM via an `AudioWorklet` (ScriptProcessor fallback). `LiveSttSession`
+  (`web/src/lib/liveStt.ts`) does three things at once: (1) streams binary PCM chunks over a Cartesia STT WebSocket
+  (`ink-2`, `pcm_s16le`, `cartesia_version=2026-08-14`) authenticated with a 5-minute STT-only access token from
+  `/api/stt/token` — transcript chunks (`type: "transcript", is_final: true`) render live in the Caller bubble while
+  the caller speaks; (2) runs `VadDetector` (adaptive RMS voice-activity detection) — after 850 ms of silence below
+  threshold it sends `finalize` to the socket, waits for the last chunk, and auto-submits the transcript to
+  `/api/turn` (15 s monologue cap; 8 s with no speech simply reopens the mic, keeping the call live); (3) keeps the
+  PCM for a batch fallback — if the token or socket fails, the buffered WAV is posted to `/api/stt` when the caller
+  pauses and auto-send still works (without live partials).
+- **Continuous call**: when the reply audio's `ended` event fires (or a reply has no audio), the app immediately
+  starts a new `LiveSttSession` for the next utterance — the caller keeps talking without pressing Talk again. The
+  previous turn stays on screen while re-listening (with the listening row below it) and its bubbles are replaced
+  when the next utterance's live transcript begins; completed turns stay in the Call log and in KV. While a call is
+  live the Talk button becomes **End call** (mic icon → hang-up icon; red pulse while listening, calm dark while
+  thinking/speaking). Ending the call cancels the mic session, pauses playback, bumps a call-generation counter (stale
+  turns, audio callbacks and sessions are ignored), and sets phase `done` (or `idle` if no turn happened). A failed
+  turn (e.g. 429 cap) or a mic/STT error also ends the live call with a banner. Typed input is locked during a live
+  call. Best-effort note: on unsupported browsers (`AudioWorklet` missing) capture falls back to `ScriptProcessor`.
+- **Typed call** (only when not in a live call): the input + `Call →` (or the quick example chips) submit the text
+  straight to `/api/turn`; when the reply audio ends the phase becomes `done`.
 - **Telemetry**: `Time to first word` is measured in the browser from the caller's last spoken frame (VAD
   `lastSpeechAt`, so it includes the ~0.85 s silence-detection window; for typed calls, the Call click) to the audio
   element's first `playing` event — so it includes finalize + STT + Nexus Auto + TTS. Server timings come back in

@@ -38,7 +38,7 @@ Show: scroll to the tool-call timeline and the telemetry strip; point at "Nexus 
 
 ## Beat 3 — Working demo with a real input (~75s)
 
-Do: press **Talk** in the browser and say *"My AC is out, can someone come today?"* — then pause and don't touch anything. The transcript streams live while you talk, and the turn sends itself on the pause (there is no Stop button).
+Do: press **Talk** in the browser and say *"My AC is out, can someone come today?"* — then pause and don't touch anything. The transcript streams live while you talk, and the turn sends itself on the pause (there is no Stop button). After the answer plays, don't press Talk again — just keep talking: say *"What's your diagnostic fee?"* and pause; the call stays live and auto-sends the follow-up. Tap **End call** to hang up.
 
 Narrate as it happens:
 - the Caller bubble fills in live while you are still speaking ("My" → "My AC's out" → "My AC's out, can someone come…"),
@@ -47,10 +47,13 @@ Narrate as it happens:
 - point at the **Time to first word** meter — read the measured number on screen (live runs 2026-12-16 measured 2.7–6.1s; Nexus Auto is 1.2–4.0s of that),
 - the tool timeline: `check_availability → book_slot(2:00 PM – 4:00 PM) ✓ → send_sms`,
 - the SMS confirmation card (say honestly: "the text is simulated in this demo"),
-- the Recovered revenue card flipping to **$8,000** and the Call log entry.
+- the Recovered revenue card flipping to **$8,000** and the Call log entry,
+- then the mic reopens by itself (the card shows `ON CALL · LISTENING` and the button now reads **End call**) —
+  say a follow-up without touching Talk: *"What's your diagnostic fee?"* → the agent answers without booking,
+  showing it only books when there is a job.
+- tap **End call** once → `CALL COMPLETE`; the button returns to **Talk**.
 
-Optional second call — type *"What's your diagnostic fee?"* → the agent answers without booking, showing it
-only books when there is a job.
+Typed alternative (only when not in a call): type *"What's your diagnostic fee?"* → the same turn pipeline minus STT.
 
 Then show the repo README / tests: `npx vitest run` — 35 passing (root; 11 more in `web/`).
 
@@ -72,7 +75,8 @@ Then show the repo README / tests: `npx vitest run` — 35 passing (root; 11 mor
 - [ ] Demo calendar fresh for today (no leftover bookings blocking 2–4 PM) if you want the exact 2–4 PM line
 - [ ] Mic allowed; speakers audible in screen recording (system audio captured)
 - [ ] Say the sentence, then just pause (~1s) — the turn auto-sends and the live transcript fills in while you speak (no Stop button exists)
-- [ ] Know the actual served model + measured time-to-first-word from `evidence/live-browser-autosend.json` (one-click auto-send 15:21 UTC: 4.16s incl. ~0.85s silence detection; live chunks at 3.0–4.1s; live runs 2026-12-16: 2.7–6.1s, typical ≈3s)
+- [ ] After the answer, keep talking for the follow-up without clicking Talk; the button reads **End call** until you tap it
+- [ ] Know the actual served model + measured time-to-first-word from `evidence/live-browser-continuous.json` (continuous call 15:46 UTC: turn 1 4.36s, turn 2 4.42s incl. ~0.85s silence detection each; auto re-listen 12.2s after the Talk click; live runs 2026-12-16: 2.7–6.1s, typical ≈3s)
 - [ ] Human speaker — you, natural, unscripted; no AI voiceover
 - [ ] No secrets on screen (no keychain, no .prism_key.txt, no terminal with env values)
 - [ ] Upload to HackerSquad with the repo + live links; keep a timestamped copy
