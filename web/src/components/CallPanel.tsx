@@ -4,6 +4,8 @@ import type { ApiError, CallRecord, Phase, ToolCall } from "../types";
 export interface CallPanelProps {
   phase: Phase;
   transcript: string;
+  /** Live transcript rendered while the caller is speaking (before auto-submit). */
+  liveText: string;
   reply: string;
   record: CallRecord | null;
   ttfwMs: number | null;
@@ -72,6 +74,7 @@ const ERROR_TITLES: Record<string, string> = {
   mic_unavailable: "Microphone unavailable",
   stt_failed: "Transcription failed",
   network_error: "Network error",
+  no_speech: "Didn't hear anything",
 };
 
 function ErrorBanner({ error }: { error: ApiError }) {
@@ -98,9 +101,10 @@ function ErrorBanner({ error }: { error: ApiError }) {
 }
 
 export function CallPanel(props: CallPanelProps) {
-  const { phase, transcript, reply, record, ttfwMs, audioUrl, error, input, onInputChange, onTypedSubmit, onTalk, onReplay } = props;
+  const { phase, transcript, liveText, reply, record, ttfwMs, audioUrl, error, input, onInputChange, onTypedSubmit, onTalk, onReplay } = props;
   const listening = phase === "listening";
   const busy = phase === "transcribing" || phase === "thinking";
+  const locked = busy || listening;
 
   return (
     <section className="call-card">
@@ -119,36 +123,53 @@ export function CallPanel(props: CallPanelProps) {
       </div>
 
       <div className="call-stage">
-        {!transcript && !reply && phase !== "error" && (
+        {!transcript && !liveText && !reply && phase !== "error" && (
           <div className="stage-hint">
             <div className="stage-hint-title">
               Press <span className="kbd">Talk</span> and ask the question every homeowner asks:
             </div>
             <div className="stage-hint-quote">&ldquo;My AC is out &mdash; can someone come today?&rdquo;</div>
             <div className="stage-hint-sub">
-              Or type it below. RingZero hears you, asks Nexus Auto, books the slot, and speaks the answer.
+              Just speak &mdash; the transcript appears live as you talk, sends itself when you pause, and RingZero
+              asks Nexus Auto, books the slot, and speaks the answer. Or type it below.
             </div>
           </div>
         )}
 
-        {transcript && (
+        {transcript && !liveText && (
           <div className="bubble bubble-caller" data-testid="transcript">
             <div className="bubble-who">Caller</div>
             <div className="bubble-text">{transcript}</div>
           </div>
         )}
 
+        {liveText && (
+          <div className="bubble bubble-caller bubble-live" data-testid="live-transcript" aria-live="polite">
+            <div className="bubble-who">
+              Caller <span className="live-tag">live</span>
+            </div>
+            <div className="bubble-text">
+              {liveText}
+              <span className="caret" aria-hidden="true">
+                &#9611;
+              </span>
+            </div>
+          </div>
+        )}
+
         {listening && (
-          <div className="listening-row">
+          <div className="listening-row" data-testid="listening-row">
             <span className="wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-            Listening&hellip; tap Stop when the caller finishes
+            {liveText
+              ? "Listening — transcript updates live; sending when you pause"
+              : "Listening… say what the caller needs; sending when you pause"}
           </div>
         )}
 
         {busy && (
           <div className="thinking-row">
             <span className="spinner" aria-hidden="true" />
-            {phase === "transcribing" ? "Transcribing with Cartesia ink-whisper…" : "Nexus Auto is thinking…"}
+            {phase === "transcribing" ? "Transcribing with Cartesia ink-2…" : "Nexus Auto is thinking…"}
           </div>
         )}
 
@@ -191,16 +212,18 @@ export function CallPanel(props: CallPanelProps) {
             className={"talk-btn" + (listening ? " is-listening" : "")}
             type="button"
             onClick={onTalk}
-            disabled={busy}
+            disabled={locked}
             data-testid="talk-btn"
-            aria-pressed={listening}
+            aria-busy={listening}
           >
             <span className="talk-ring" aria-hidden="true" />
-            <span className="talk-icon" aria-hidden="true">{listening ? <span className="stop-square" /> : <MicIcon />}</span>
-            <span className="talk-label">{listening ? "Stop" : "Talk"}</span>
+            <span className="talk-icon" aria-hidden="true"><MicIcon /></span>
+            <span className="talk-label">{listening ? "Listening" : "Talk"}</span>
           </button>
-          <div className="talk-caption">
-            {listening ? "Listening — tap Stop to send" : "Tap Talk, then speak. Auto-sends after 15s."}
+          <div className="talk-caption" data-testid="talk-caption">
+            {listening
+              ? "Just speak — it sends itself the moment you pause."
+              : "Tap Talk, ask your question, and pause. It sends automatically."}
           </div>
         </div>
 
@@ -221,15 +244,15 @@ export function CallPanel(props: CallPanelProps) {
               onChange={(e) => onInputChange(e.target.value)}
               placeholder="My AC is out, can someone come today?"
               aria-label="Caller question"
-              disabled={busy}
+              disabled={locked}
             />
-            <button className="send-btn" type="submit" disabled={busy || !input.trim()} data-testid="call-submit">
+            <button className="send-btn" type="submit" disabled={locked || !input.trim()} data-testid="call-submit">
               Call &rarr;
             </button>
           </form>
           <div className="quick-row">
             {QUICK.map((q) => (
-              <button key={q} type="button" className="quick-chip" onClick={() => onTypedSubmit(q)} disabled={busy}>
+              <button key={q} type="button" className="quick-chip" onClick={() => onTypedSubmit(q)} disabled={locked}>
                 {q}
               </button>
             ))}

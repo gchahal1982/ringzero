@@ -1,4 +1,4 @@
-import type { ApiError, Health, StateResponse, SttResponse, TurnResponse } from "./types";
+import type { ApiError, Health, StateResponse, SttResponse, SttTokenResponse, TurnResponse } from "./types";
 
 async function parseJson<T>(res: Response): Promise<T | null> {
   try {
@@ -56,6 +56,24 @@ export async function postTurn(transcript: string, sttMs?: number): Promise<Turn
       data && "error" in data
         ? data
         : { error: "http_" + res.status, message: "Request failed (HTTP " + res.status + ")" };
+    throw new ApiCallError({ ...info, status: res.status });
+  }
+  return data;
+}
+
+export async function fetchSttToken(): Promise<SttTokenResponse> {
+  let res: Response;
+  try {
+    res = await fetch("/api/stt/token", { method: "POST" });
+  } catch {
+    throw new ApiCallError({ error: "network_error", message: "Could not reach /api/stt/token" });
+  }
+  const data = await parseJson<SttTokenResponse | ApiError>(res);
+  if (!res.ok || !data || !("token" in data) || typeof data.token !== "string") {
+    const info: ApiError =
+      data && "error" in data
+        ? data
+        : { error: "http_" + res.status, message: "Token request failed (HTTP " + res.status + ")" };
     throw new ApiCallError({ ...info, status: res.status });
   }
   return data;

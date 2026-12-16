@@ -209,6 +209,60 @@ async function snapshot(env: Env) {
 // Handlers
 // ---------------------------------------------------------------------------
 
+/**
+ * Mint a short-lived Cartesia access token (stt grant only, 5 min) via the Prism
+ * lane so the browser can open a direct STT WebSocket for live transcripts.
+ * The Prism key never leaves the server; the token is ephemeral and STT-only.
+ */
+const STT_CARTESIA_VERSION = "2026-08-14";
+const STT_TOKEN_TTL_SECONDS = 300;
+
+async function handleSttToken(env: Env, fetchImpl: typeof fetch = fetch): Promise<Response> {
+  if (!env.PRISM_API_KEY) {
+    return json({ error: "voice_key_missing", message: "PRISM_API_KEY is not configured on the server" }, 503);
+  }
+  const base = (env.PRISM_BASE_URL || "https://prism.auraone.ai").replace(/\/+$/, "");
+  let upstream: Response;
+  try {
+    upstream = await fetchImpl(base + "/v1/voice/cartesia/access-token", {
+      method: "POST",
+      headers: {
+        "X-Prism-Key": env.PRISM_API_KEY,
+        "content-type": "application/json",
+        "Cartesia-Version": STT_CARTESIA_VERSION,
+      },
+      body: JSON.stringify({ grants: { stt: true }, expires_in: STT_TOKEN_TTL_SECONDS }),
+    });
+  } catch {
+    return json({ error: "voice_error", message: "Prism access-token request failed", code: "network_error" }, 502);
+  }
+  if (!upstream.ok) {
+    return json(
+      { error: "voice_error", message: "Prism access-token failed with HTTP " + upstream.status, code: "http_" + upstream.status, status: upstream.status },
+      502,
+    );
+  }
+  let token = "";
+  try {
+    const data = (await upstream.json()) as { token?: unknown };
+    if (data && typeof data.token === "string") token = data.token;
+  } catch {
+    // fall through to the "no token" response
+  }
+  if (!token) {
+    return json({ error: "voice_error", message: "Prism returned no access token", code: "empty_token" }, 502);
+  }
+  return json({
+    ok: true,
+    token,
+    expiresIn: STT_TOKEN_TTL_SECONDS,
+    model: "ink-2",
+    cartesiaVersion: STT_CARTESIA_VERSION,
+    sampleRateMin: 8000,
+    sampleRateMax: 48000,
+  });
+}
+
 async function handleStt(request: Request, env: Env): Promise<Response> {
   if (!env.PRISM_API_KEY) {
     return json({ error: "voice_key_missing", message: "PRISM_API_KEY is not configured on the server" }, 503);
@@ -373,6 +427,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     if (method !== "POST") return methodNotAllowed();
     return handleStt(request, env);
   }
+  if (route === "stt/token") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleSttToken(env);
+  }
   if (route === "turn") {
     if (method !== "POST") return methodNotAllowed();
     return handleTurn(request, env);
@@ -380,7 +438,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   return json(
     {
       error: "not_found",
-      routes: ["GET /api/health", "GET /api/state", "POST /api/stt", "POST /api/turn"],
+      routes: ["GET /api/health", "GET /api/state", "POST /api/stt", "POST /api/stt/token", "POST /api/turn"],
     },
     404,
   );

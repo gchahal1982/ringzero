@@ -35,7 +35,9 @@ function req(path: string, init?: RequestInit): Request {
 const originalFetch = globalThis.fetch;
 let fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
 
-function installFetch(opts: { nexusStatus?: number; ttsFails?: boolean } = {}): void {
+function installFetch(
+  opts: { nexusStatus?: number; ttsFails?: boolean; tokenStatus?: number; tokenEmpty?: boolean } = {},
+): void {
   fetchCalls = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -73,6 +75,16 @@ function installFetch(opts: { nexusStatus?: number; ttsFails?: boolean } = {}): 
     if (url.includes("/v1/voice/cartesia/tts/bytes")) {
       if (opts.ttsFails) return new Response(JSON.stringify({ error: "outcome_unknown" }), { status: 409 });
       return new Response(wavBody(1.2), { status: 200, headers: { "content-type": "audio/wav" } });
+    }
+    if (url.includes("/v1/voice/cartesia/access-token")) {
+      if (opts.tokenStatus && opts.tokenStatus !== 200) {
+        return new Response(JSON.stringify({ error: "outcome_unknown" }), { status: opts.tokenStatus });
+      }
+      if (opts.tokenEmpty) return new Response(JSON.stringify({}), { status: 200 });
+      return new Response(JSON.stringify({ token: "ephemeral-stt-token" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
     }
     if (url.includes("/v1/voice/cartesia/stt")) {
       return new Response(JSON.stringify({ type: "transcript", text: "My AC is out, can someone come today?", duration: 1.9 }), {
@@ -220,6 +232,63 @@ describe("functions: stt", () => {
     });
     expect(noKey.status).toBe(503);
     expect((await noKey.json()).error).toBe("voice_key_missing");
+  });
+});
+
+
+describe("functions: stt token mint (/api/stt/token)", () => {
+  it("mints a short-lived STT-only Cartesia token through Prism with the right request", async () => {
+    installFetch();
+    const res = await onRequest({ request: req("/api/stt/token", { method: "POST" }), env: baseEnv() });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data).toMatchObject({
+      ok: true,
+      token: "ephemeral-stt-token",
+      expiresIn: 300,
+      model: "ink-2",
+      cartesiaVersion: "2026-08-14",
+    });
+    // never leaks the Prism key
+    expect(JSON.stringify(data)).not.toContain("prism-test-secret");
+
+    const call = fetchCalls.find((c) => c.url.endsWith("/v1/voice/cartesia/access-token"));
+    expect(call).toBeDefined();
+    expect(call!.url).toBe("https://prism.auraone.ai/v1/voice/cartesia/access-token");
+    const headers = call!.init?.headers as Record<string, string>;
+    expect(headers["X-Prism-Key"]).toBe("prism-test-secret");
+    expect(headers["Cartesia-Version"]).toBe("2026-08-14");
+    const body = JSON.parse(String(call!.init?.body)) as { grants: { stt: boolean }; expires_in: number };
+    expect(body.grants).toEqual({ stt: true });
+    expect(body.expires_in).toBe(300);
+  });
+
+  it("returns 503 voice_key_missing without a Prism key", async () => {
+    installFetch();
+    const res = await onRequest({
+      request: req("/api/stt/token", { method: "POST" }),
+      env: baseEnv({ PRISM_API_KEY: undefined }),
+    });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toBe("voice_key_missing");
+  });
+
+  it("returns an honest 502 voice_error when Prism fails or returns no token", async () => {
+    installFetch({ tokenStatus: 500 });
+    const failed = await onRequest({ request: req("/api/stt/token", { method: "POST" }), env: baseEnv() });
+    expect(failed.status).toBe(502);
+    expect((await failed.json()).error).toBe("voice_error");
+
+    installFetch({ tokenEmpty: true });
+    const empty = await onRequest({ request: req("/api/stt/token", { method: "POST" }), env: baseEnv() });
+    expect(empty.status).toBe(502);
+    expect((await empty.json()).code).toBe("empty_token");
+  });
+
+  it("rejects non-POST methods", async () => {
+    installFetch();
+    const res = await onRequest({ request: req("/api/stt/token", { method: "GET" }), env: baseEnv() });
+    expect(res.status).toBe(405);
   });
 });
 

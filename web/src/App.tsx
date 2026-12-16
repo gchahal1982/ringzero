@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiCallError, fetchHealth, fetchState, postStt, postTurn } from "./api";
+import { ApiCallError, fetchHealth, fetchState, postTurn } from "./api";
+import { LiveSttSession } from "./lib/liveStt";
 import { CallPanel } from "./components/CallPanel";
 import { Header } from "./components/Header";
 import { SidePanel } from "./components/SidePanel";
@@ -23,12 +24,11 @@ export default function App() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [input, setInput] = useState("");
+  const [liveText, setLiveText] = useState("");
 
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const sessionRef = useRef<LiveSttSession | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const startedAtRef = useRef<number | null>(null);
-  const stopTimerRef = useRef<number | null>(null);
 
   const refreshState = useCallback(async () => {
     const s = await fetchState();
@@ -51,7 +51,7 @@ export default function App() {
     void fetchHealth().then(setHealth);
     void refreshState();
     return () => {
-      if (stopTimerRef.current) window.clearTimeout(stopTimerRef.current);
+      sessionRef.current?.cancel();
       audioRef.current?.pause();
     };
   }, [refreshState]);
@@ -133,88 +133,58 @@ export default function App() {
     (text?: string) => {
       const t = (text ?? input).trim();
       if (!t) return;
-      if (phase === "listening") {
-        if (stopTimerRef.current) {
-          window.clearTimeout(stopTimerRef.current);
-          stopTimerRef.current = null;
-        }
-        recorderRef.current?.stop();
-        return;
-      }
-      if (phase === "transcribing" || phase === "thinking") return;
+      if (phase === "listening" || phase === "transcribing" || phase === "thinking") return;
       setInput("");
       startedAtRef.current = performance.now();
+      setLiveText("");
       setTranscript(t);
       void runTurnRequest(t, undefined);
     },
     [input, phase, runTurnRequest],
   );
 
-  const handleRecorded = useCallback(
-    async (blob: Blob) => {
-      startedAtRef.current = performance.now();
-      setPhase("transcribing");
-      try {
-        const d = await postStt(blob);
-        setTranscript(d.text);
-        await runTurnRequest(d.text, d.sttMs);
-      } catch (err) {
-        if (err instanceof ApiCallError) setError(err.info);
-        else setError({ error: "stt_failed", message: err instanceof Error ? err.message : String(err) });
-        setPhase("error");
-      }
-    },
-    [runTurnRequest],
-  );
+  const handleTalk = useCallback(() => {
+    if (phase === "listening" || phase === "transcribing" || phase === "thinking") return;
+    setError(null);
+    setTranscript("");
+    setLiveText("");
+    setReply("");
+    setRecord(null);
+    setTtfwMs(null);
+    setAudioUrl(null);
+    audioRef.current?.pause();
+    audioRef.current = null;
+    setPhase("listening");
 
-  const handleTalk = useCallback(async () => {
-    if (phase === "listening") {
-      if (stopTimerRef.current) {
-        window.clearTimeout(stopTimerRef.current);
-        stopTimerRef.current = null;
-      }
-      recorderRef.current?.stop();
-      return;
-    }
-    if (phase === "transcribing" || phase === "thinking") return;
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setError({ error: "mic_unavailable", message: "Microphone is not available here — type the caller's words below." });
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      const rec = new MediaRecorder(stream);
-      chunksRef.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      rec.onstop = () => {
-        if (stopTimerRef.current) {
-          window.clearTimeout(stopTimerRef.current);
-          stopTimerRef.current = null;
-        }
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
-        void handleRecorded(blob);
-      };
-      rec.start();
-      recorderRef.current = rec;
-      setError(null);
-      setTranscript("");
-      setReply("");
-      setRecord(null);
-      setTtfwMs(null);
-      setAudioUrl(null);
-      audioRef.current?.pause();
-      audioRef.current = null;
-      setPhase("listening");
-      stopTimerRef.current = window.setTimeout(() => {
-        if (recorderRef.current === rec && rec.state === "recording") rec.stop();
-      }, 15000);
-    } catch {
-      setError({ error: "mic_unavailable", message: "Microphone permission was denied or unavailable — type the caller's words below." });
-    }
-  }, [phase, handleRecorded]);
+    const session = new LiveSttSession({
+      onText: (text) => setLiveText(text),
+      onAutoSubmit: ({ transcript: text, sttMs, speechEndAt }) => {
+        if (sessionRef.current === session) sessionRef.current = null;
+        setLiveText("");
+        setTranscript(text);
+        // Time-to-first-word starts when the caller's last speech frame ended.
+        startedAtRef.current = speechEndAt;
+        void runTurnRequest(text, sttMs);
+      },
+      onNoSpeech: () => {
+        if (sessionRef.current === session) sessionRef.current = null;
+        setLiveText("");
+        setPhase("idle");
+        setError({
+          error: "no_speech",
+          message: "I didn't hear anything — tap Talk and speak; it sends automatically when you pause.",
+        });
+      },
+      onError: (err) => {
+        if (sessionRef.current === session) sessionRef.current = null;
+        setLiveText("");
+        setError(err);
+        setPhase("error");
+      },
+    });
+    sessionRef.current = session;
+    void session.start();
+  }, [phase, runTurnRequest]);
 
   const replay = useCallback(() => {
     const a = audioRef.current;
@@ -265,6 +235,7 @@ export default function App() {
         <CallPanel
           phase={phase}
           transcript={transcript}
+          liveText={liveText}
           reply={reply}
           record={record}
           ttfwMs={ttfwMs}
@@ -282,13 +253,14 @@ export default function App() {
       <footer className="foot">
         <div>
           <b>Apex Air &amp; Heat</b> is a fictional demo business. SMS confirmation is simulated in-app &mdash; no SMS
-          gateway is connected. Time-to-first-word is measured in the browser (caller stops speaking &rarr; agent audio
-          audible); STT / Nexus Auto / Cartesia TTS timings are measured server-side per call. Revenue math assumes an
-          $8,000 average HVAC job.
+          gateway is connected. Time-to-first-word is measured in the browser from the caller&rsquo;s last spoken frame to
+          the agent audio becoming audible (it includes ~0.85s of end-of-speech silence detection); STT / Nexus Auto /
+          Cartesia TTS timings are measured per call. Revenue math assumes an $8,000 average HVAC job.
         </div>
         <div>
-          Stack: Cartesia ink-whisper (STT) &rarr; Fireworks <b>Nexus Auto</b> LLM + tool calls (open-weights-only) &rarr;
-          Cartesia sonic-3 (TTS), all via Cloudflare Pages Functions holding the keys server-side.
+          Stack: Cartesia ink-2 streaming STT (transcript renders live; &ldquo;ink-whisper&rdquo; batch fallback) &rarr;
+          Fireworks <b>Nexus Auto</b> LLM + tool calls (open-weights-only) &rarr; Cartesia sonic-3 (TTS), all via Cloudflare
+          Pages Functions holding the keys server-side. The mic sends when you pause &mdash; no Stop button.
         </div>
       </footer>
     </div>

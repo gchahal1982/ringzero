@@ -102,6 +102,14 @@ export interface SttResponse {
   durationSec: number | null;
 }
 
+export interface SttTokenResponse {
+  ok: boolean;
+  token: string;
+  expiresIn: number;
+  model: string;
+  cartesiaVersion: string;
+}
+
 export interface ApiError {
   error: string;
   message?: string;

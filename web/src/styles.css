@@ -643,6 +643,20 @@ a { color: inherit; text-decoration: none; }
 }
 @keyframes speakBars { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
 
+.bubble-live { border-style: dashed; border-color: rgba(62, 229, 142, 0.4); }
+.live-tag {
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  border: 1px solid rgba(62, 229, 142, 0.32);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.caret { display: inline-block; margin-left: 2px; color: var(--accent); animation: pulseDot 1s ease-in-out infinite; }
+.talk-btn.is-listening:disabled { filter: none; opacity: 1; cursor: default; }
+
 @media (max-width: 980px) {
   .app { padding: 18px 16px 36px; }
   .grid { grid-template-columns: 1fr; }
