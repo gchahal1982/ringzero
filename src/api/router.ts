@@ -2,25 +2,40 @@
  * RingZero — Cloudflare Pages Functions API (single catch-all at /api/*).
  *
  * Routes:
- *   GET  /api/health  -> { ok, hasNexusKey, hasVoiceKey, model, voice }
- *   GET  /api/state   -> business profile, today's slots, bookings, recent calls, stats
- *   POST /api/stt     -> raw audio body (webm/wav/ogg/mp3) -> Prism Cartesia STT transcript
- *   POST /api/turn    -> { transcript, sttMs? } -> Nexus Auto (JSON decision) + booking
- *                        tools + Prism Cartesia TTS; returns { call, audio, stats, slots }
+ *   GET  /api/health            -> live service + voice + Stripe billing + telemetry readiness
+ *   GET  /api/state             -> business profile, today's slots, bookings, recent calls, stats
+ *   POST /api/stt               -> raw audio body (webm/wav/ogg/mp3) -> Prism Cartesia STT transcript
+ *   POST /api/stt/token         -> short-lived STT-only Cartesia WebSocket access token via Prism
+ *   POST /api/turn              -> { transcript, sttMs? } -> Nexus Auto + booking tools + Cartesia TTS
+ *   GET  /api/billing/plans     -> commercial subscription plans ($299/mo, $2,990/yr) & verticals
+ *   POST /api/billing/checkout  -> creates live Stripe Checkout subscription session (cs_live_)
+ *   POST /api/billing/webhook   -> verifies Stripe-Signature HMAC-SHA256 & persists subscribers in KV DESK
+ *   POST /api/events            -> same-origin allowlisted funnel telemetry (PostHog + Datadog)
  *
  * Security:
- *   - FIREWORKS_API_KEY and PRISM_API_KEY are read only from env here; never
- *     echoed, logged, or returned to clients, and never present in web/ code.
- *   - Same-origin only (no open CORS); JSON everywhere; 4xx on bad bodies.
- *   - No dynamic evaluation in this Function (deployed Workers block it).
- *   - Honest failures: a Nexus 429 returns { error: "nexus_cap", resetsAt };
- *     nothing is fabricated.
+ *   - All secrets (FIREWORKS_API_KEY, PRISM_API_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+ *     POSTHOG_API_KEY, DD_API_KEY) live strictly in server env; never echoed or returned to clients.
+ *   - Same-origin enforced on browser API routes; /api/billing/webhook is authenticated by
+ *     cryptographic Stripe-Signature HMAC-SHA256 (fail-closed 400).
+ *   - No dynamic evaluation in this Function; zero Cloudflare Workers AI bindings.
  */
 
+import {
+  BillingError,
+  RINGZERO_PLANS,
+  RINGZERO_VERTICALS,
+  createCheckoutSession,
+  processStripeWebhookEvent,
+  validateCheckoutInput,
+  verifyStripeSignature,
+  type StripeWebhookEvent,
+  type SubscriberStore,
+} from "../../src/core/billing.js";
 import { BUSINESS, dateParts } from "../../src/core/business.js";
 import { runTurn, type DeskStore } from "../../src/core/desk.js";
 import { MemoryStore } from "../../src/core/memoryStore.js";
 import { chatCompletion, NexusError } from "../../src/core/nexus.js";
+import { emitTelemetry, telemetryConfigured } from "../../src/core/telemetry.js";
 import type { Booking, CallRecord } from "../../src/core/types.js";
 import { stt, tts, VoiceError } from "../../src/core/voice.js";
 
@@ -34,18 +49,27 @@ interface KVLike {
   list(opts?: { prefix?: string }): Promise<KVListResult>;
 }
 
-interface Env {
+export interface Env {
   FIREWORKS_API_KEY?: string;
   PRISM_API_KEY?: string;
   FIREWORKS_BASE_URL?: string;
   PRISM_BASE_URL?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_MONTHLY?: string;
+  STRIPE_PRICE_ANNUAL?: string;
+  POSTHOG_API_KEY?: string;
+  POSTHOG_HOST?: string;
+  DD_API_KEY?: string;
+  DD_SITE?: string;
   DESK?: KVLike;
 }
 
-interface PagesContext {
+export interface PagesContext {
   request: Request;
   env: Env;
   params?: Record<string, string | string[] | undefined>;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -121,9 +145,22 @@ function kvStore(kv: KVLike): DeskStore {
 }
 
 const memoryStore = new MemoryStore();
+const memorySubMap = new Map<string, string>();
+const memorySubStore: SubscriberStore = {
+  async get(key: string): Promise<string | null> {
+    return memorySubMap.get(key) ?? null;
+  },
+  async put(key: string, value: string): Promise<void> {
+    memorySubMap.set(key, value);
+  },
+};
 
 function makeStore(env: Env): DeskStore {
   return env.DESK ? kvStore(env.DESK) : memoryStore;
+}
+
+function makeSubscriberStore(env: Env): SubscriberStore {
+  return env.DESK ?? memorySubStore;
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +206,14 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function requestOrigin(request: Request): string {
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return "https://ringzero.auraone.ai";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Snapshot
 // ---------------------------------------------------------------------------
@@ -206,7 +251,7 @@ async function snapshot(env: Env) {
 }
 
 // ---------------------------------------------------------------------------
-// Handlers
+// Handlers — Voice & Turn
 // ---------------------------------------------------------------------------
 
 /**
@@ -299,7 +344,11 @@ async function handleStt(request: Request, env: Env): Promise<Response> {
   }
 }
 
-async function handleTurn(request: Request, env: Env): Promise<Response> {
+async function handleTurn(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
   let body: Record<string, unknown>;
   try {
     const parsed: unknown = await request.json();
@@ -368,6 +417,41 @@ async function handleTurn(request: Request, env: Env): Promise<Response> {
       ? { base64: bytesToBase64(result.audio.wav), mime: result.audio.mime, durationSec: result.audio.durationSec ?? null }
       : null;
 
+    emitTelemetry(
+      env,
+      {
+        event: "ringzero_demo_call",
+        distinctId: result.record.id,
+        properties: {
+          outcome: result.record.outcome,
+          booked: Boolean(result.record.booking),
+          servedModel: result.record.servedModel,
+          llmMs: result.record.timings.llmMs,
+          ttsMs: result.record.timings.ttsMs,
+          sttMs: result.record.timings.sttMs,
+          serverMs: result.record.timings.serverMs,
+          inputMode: sttMs !== undefined ? "voice" : "typed",
+        },
+      },
+      waitUntil,
+    );
+
+    if (result.record.booking) {
+      emitTelemetry(
+        env,
+        {
+          event: "ringzero_demo_booking",
+          distinctId: result.record.booking.id,
+          properties: {
+            slot: result.record.booking.slot,
+            dateKey: result.record.booking.dateKey,
+            recoveredRevenueUsd: BUSINESS.avgJobValue,
+          },
+        },
+        waitUntil,
+      );
+    }
+
     return json({
       ok: true,
       call: result.record,
@@ -393,14 +477,162 @@ async function handleTurn(request: Request, env: Env): Promise<Response> {
 }
 
 // ---------------------------------------------------------------------------
+// Handlers — Commercial Billing & Funnel Telemetry
+// ---------------------------------------------------------------------------
+
+async function handleBillingCheckout(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  if (!env.STRIPE_SECRET_KEY) {
+    return json(
+      { error: "billing_not_configured", message: "Billing is not configured on this deployment yet." },
+      503,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = await request.json();
+  } catch {
+    return badRequest("body must be JSON");
+  }
+
+  const validated = validateCheckoutInput(parsed);
+  if (!validated.ok) return badRequest(validated.message);
+
+  const origin = requestOrigin(request);
+  const priceId = validated.value.plan === "annual" ? env.STRIPE_PRICE_ANNUAL : env.STRIPE_PRICE_MONTHLY;
+
+  try {
+    const session = await createCheckoutSession({
+      stripeSecretKey: env.STRIPE_SECRET_KEY,
+      input: validated.value,
+      ...(priceId ? { priceId } : {}),
+      successUrl: `${origin}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancelUrl: `${origin}/?checkout=cancelled`,
+    });
+
+    emitTelemetry(
+      env,
+      {
+        event: "ringzero_checkout_started",
+        distinctId: validated.value.email || session.id,
+        properties: {
+          plan: session.plan,
+          vertical: validated.value.vertical,
+          amountCents: session.amountCents,
+          interval: session.interval,
+          sessionId: session.id,
+        },
+      },
+      waitUntil,
+    );
+
+    return json({
+      ok: true,
+      id: session.id,
+      url: session.url,
+      plan: session.plan,
+      amountCents: session.amountCents,
+      interval: session.interval,
+    });
+  } catch (err) {
+    if (err instanceof BillingError) {
+      return json({ error: err.code, message: err.message }, err.status);
+    }
+    return json({ error: "checkout_failed", message: "Checkout could not be opened. Please try again shortly." }, 500);
+  }
+}
+
+async function handleBillingWebhook(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  if (!env.STRIPE_WEBHOOK_SECRET) {
+    return json({ error: "webhook_not_configured", message: "Stripe webhook secret is not configured." }, 400);
+  }
+
+  const rawBody = await request.text();
+  const sigHeader = request.headers.get("stripe-signature");
+  const valid = await verifyStripeSignature(rawBody, sigHeader, env.STRIPE_WEBHOOK_SECRET);
+  if (!valid) {
+    return json({ error: "invalid_signature", message: "Invalid Stripe webhook signature." }, 400);
+  }
+
+  let event: StripeWebhookEvent;
+  try {
+    event = JSON.parse(rawBody) as StripeWebhookEvent;
+  } catch {
+    return json({ error: "invalid_payload", message: "Webhook body is not valid JSON." }, 400);
+  }
+
+  const outcome = await processStripeWebhookEvent(event, makeSubscriberStore(env));
+
+  emitTelemetry(
+    env,
+    {
+      event: "ringzero_billing_webhook",
+      distinctId: typeof outcome.body.subscriberId === "string" ? outcome.body.subscriberId : (event.id || "stripe"),
+      properties: {
+        eventType: event.type ?? "unknown",
+        recorded: Boolean(outcome.body.recorded),
+        duplicate: Boolean(outcome.body.duplicate),
+      },
+    },
+    waitUntil,
+  );
+
+  return json(outcome.body, outcome.status);
+}
+
+const ALLOWED_CLIENT_EVENTS = new Set(["checkout_modal_opened", "demo_call_started"]);
+
+async function handleClientEvent(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return badRequest("body must be a JSON object");
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return badRequest("body must be JSON");
+  }
+
+  const name = typeof body.event === "string" ? body.event.trim() : "";
+  if (!ALLOWED_CLIENT_EVENTS.has(name)) {
+    return badRequest("unsupported telemetry event");
+  }
+
+  const props: Record<string, string | number | boolean> = {};
+  if (typeof body.source === "string" && body.source.length <= 64) props.source = body.source;
+  if (typeof body.plan === "string" && body.plan.length <= 32) props.plan = body.plan;
+
+  emitTelemetry(
+    env,
+    {
+      event: "ringzero_" + name,
+      distinctId: "ringzero-web",
+      properties: props,
+    },
+    waitUntil,
+  );
+
+  return json({ ok: true }, 202);
+}
+
+// ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
 
 export async function onRequest(context: PagesContext): Promise<Response> {
   const { request, env } = context;
-  if (!sameOrigin(request)) {
-    return json({ error: "cross_origin_forbidden", message: "cross-origin requests are not allowed" }, 403);
-  }
+  const waitUntil = typeof context.waitUntil === "function" ? context.waitUntil.bind(context) : undefined;
   const url = new URL(request.url);
   let route = url.pathname;
   if (route.startsWith("/api/")) route = route.slice("/api/".length);
@@ -408,12 +640,32 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   while (route.endsWith("/")) route = route.slice(0, -1);
   const method = request.method.toUpperCase();
 
+  // Stripe webhook is authenticated via cryptographic HMAC-SHA256 signature rather than Origin.
+  if (route === "billing/webhook") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleBillingWebhook(request, env, waitUntil);
+  }
+
+  if (!sameOrigin(request)) {
+    return json({ error: "cross_origin_forbidden", message: "cross-origin requests are not allowed" }, 403);
+  }
+
   if (route === "health") {
     if (method !== "GET") return methodNotAllowed();
     return json({
       ok: true,
+      service: "ringzero",
       hasNexusKey: Boolean(env.FIREWORKS_API_KEY),
       hasVoiceKey: Boolean(env.PRISM_API_KEY),
+      voiceReady: Boolean(env.FIREWORKS_API_KEY && env.PRISM_API_KEY),
+      billing: {
+        configured: Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET),
+        stripe: Boolean(env.STRIPE_SECRET_KEY),
+        webhook: Boolean(env.STRIPE_WEBHOOK_SECRET),
+        monthlyPriceUsd: 299,
+        annualPriceUsd: 2990,
+      },
+      telemetry: telemetryConfigured(env),
       model: "auto",
       voice: "cartesia/sonic-3",
       business: { name: BUSINESS.name, city: BUSINESS.city },
@@ -433,12 +685,40 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
   if (route === "turn") {
     if (method !== "POST") return methodNotAllowed();
-    return handleTurn(request, env);
+    return handleTurn(request, env, waitUntil);
+  }
+  if (route === "billing/plans") {
+    if (method !== "GET") return methodNotAllowed();
+    return json({
+      ok: true,
+      enabled: Boolean(env.STRIPE_SECRET_KEY),
+      currency: "usd",
+      plans: RINGZERO_PLANS,
+      verticals: RINGZERO_VERTICALS,
+    });
+  }
+  if (route === "billing/checkout") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleBillingCheckout(request, env, waitUntil);
+  }
+  if (route === "events") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleClientEvent(request, env, waitUntil);
   }
   return json(
     {
       error: "not_found",
-      routes: ["GET /api/health", "GET /api/state", "POST /api/stt", "POST /api/stt/token", "POST /api/turn"],
+      routes: [
+        "GET /api/health",
+        "GET /api/state",
+        "POST /api/stt",
+        "POST /api/stt/token",
+        "POST /api/turn",
+        "GET /api/billing/plans",
+        "POST /api/billing/checkout",
+        "POST /api/billing/webhook",
+        "POST /api/events",
+      ],
     },
     404,
   );

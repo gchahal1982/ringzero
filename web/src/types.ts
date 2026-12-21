@@ -1,10 +1,53 @@
 export interface Health {
   ok: boolean;
+  service?: string;
   hasNexusKey: boolean;
   hasVoiceKey: boolean;
+  voiceReady?: boolean;
+  billing?: {
+    configured: boolean;
+    stripe: boolean;
+    webhook: boolean;
+    monthlyPriceUsd: number;
+    annualPriceUsd: number;
+  };
+  telemetry?: {
+    posthog: boolean;
+    datadog: boolean;
+  };
   model: string;
   voice: string;
   business?: { name: string; city: string };
+}
+
+export type BillingPlanId = "monthly" | "annual";
+
+export interface BillingPlan {
+  id: BillingPlanId;
+  name: string;
+  priceUsd: number;
+  amountCents: number;
+  interval: "month" | "year";
+  badge?: string;
+  summary: string;
+  features: string[];
+}
+
+export interface BillingPlansResponse {
+  ok: boolean;
+  enabled: boolean;
+  currency: string;
+  plans: BillingPlan[];
+  verticals: string[];
+}
+
+export interface CheckoutResponse {
+  ok: boolean;
+  id: string;
+  url: string;
+  plan: BillingPlanId;
+  amountCents: number;
+  interval: "month" | "year";
 }
 
 export interface Usage {

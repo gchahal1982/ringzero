@@ -1,4 +1,14 @@
-import type { ApiError, Health, StateResponse, SttResponse, SttTokenResponse, TurnResponse } from "./types";
+import type {
+  ApiError,
+  BillingPlanId,
+  BillingPlansResponse,
+  CheckoutResponse,
+  Health,
+  StateResponse,
+  SttResponse,
+  SttTokenResponse,
+  TurnResponse,
+} from "./types";
 
 async function parseJson<T>(res: Response): Promise<T | null> {
   try {
@@ -99,4 +109,55 @@ export async function postStt(blob: Blob): Promise<SttResponse> {
     throw new ApiCallError({ ...info, status: res.status });
   }
   return data;
+}
+
+export async function fetchBillingPlans(): Promise<BillingPlansResponse | null> {
+  try {
+    const res = await fetch("/api/billing/plans");
+    if (!res.ok) return null;
+    const data = (await res.json()) as BillingPlansResponse;
+    return data && data.ok ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function createBillingCheckout(payload: {
+  plan: BillingPlanId;
+  businessName: string;
+  vertical: string;
+  email?: string;
+  phone?: string;
+}): Promise<CheckoutResponse> {
+  let res: Response;
+  try {
+    res = await fetch("/api/billing/checkout", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new ApiCallError({ error: "network_error", message: "Could not reach /api/billing/checkout — check your connection." });
+  }
+  const data = await parseJson<CheckoutResponse | ApiError>(res);
+  if (!res.ok || !data || !("url" in data) || typeof data.url !== "string") {
+    const info: ApiError =
+      data && "error" in data
+        ? data
+        : { error: "http_" + res.status, message: "Checkout could not be opened (HTTP " + res.status + ")" };
+    throw new ApiCallError({ ...info, status: res.status });
+  }
+  return data;
+}
+
+export function trackClientEvent(
+  event: "checkout_modal_opened" | "demo_call_started",
+  meta?: { source?: string; plan?: string },
+): void {
+  void fetch("/api/events", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ event, ...meta }),
+    keepalive: true,
+  }).catch(() => undefined);
 }

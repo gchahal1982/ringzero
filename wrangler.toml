@@ -17,3 +17,6 @@ id = "41a7bbe5046c49a990bc2c728fe586a9"
 [vars]
 FIREWORKS_BASE_URL = "https://api.fireworks.ai"
 PRISM_BASE_URL = "https://prism.auraone.ai"
+STRIPE_PRICE_MONTHLY = "price_1Up6L5LJ9HhW8ednodNQEWOj"
+STRIPE_PRICE_ANNUAL = "price_1Up6L5LJ9HhW8edn7PWI3Hba"
+DD_SITE = "datadoghq.com"

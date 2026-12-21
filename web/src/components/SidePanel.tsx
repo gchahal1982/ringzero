@@ -5,7 +5,7 @@ function outcomeLabel(call: CallRecord): string {
   return call.outcome === "booked" ? "Booked" : "Answered";
 }
 
-export function SidePanel({ state }: { state: StateResponse | null }) {
+export function SidePanel({ state, onOpenCheckout }: { state: StateResponse | null; onOpenCheckout: () => void }) {
   const stats = state?.stats ?? { bookedJobs: 0, recoveredRevenue: 0 };
   const calls = state?.calls ?? [];
   const price = state?.business.monthlyPrice ?? 299;
@@ -24,6 +24,9 @@ export function SidePanel({ state }: { state: StateResponse | null }) {
         <div className="revenue-foot">
           RingZero is {fmtUsd(price)}/mo &mdash; this pays for <b>{months}</b> months.
         </div>
+        <button type="button" className="side-cta" onClick={onOpenCheckout}>
+          Deploy on your business line &rarr;
+        </button>
       </section>
 
       <section className="side-card">

@@ -10,7 +10,7 @@ export function RingLogo() {
   );
 }
 
-export function Header({ health }: { health: Health | null }) {
+export function Header({ health, onOpenCheckout }: { health: Health | null; onOpenCheckout: () => void }) {
   const nexus = health ? (health.hasNexusKey ? "pill-live" : "pill-warn") : "pill-idle";
   const voice = health ? (health.hasVoiceKey ? "pill-live" : "pill-warn") : "pill-idle";
   return (
@@ -29,9 +29,9 @@ export function Header({ health }: { health: Health | null }) {
           <span className="dot" />
           {health ? (health.hasVoiceKey ? "Cartesia sonic-3 live" : "Voice key missing") : "voice…"}
         </span>
-        <a className="pill pill-ghost" href="https://github.com/gchahal1982/ringzero" target="_blank" rel="noreferrer">
-          GitHub ↗
-        </a>
+        <button type="button" className="cta-header" onClick={onOpenCheckout} data-testid="header-get-ringzero">
+          Get RingZero · $299/mo
+        </button>
       </div>
     </header>
   );

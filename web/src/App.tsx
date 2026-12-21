@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiCallError, fetchHealth, fetchState, postTurn } from "./api";
+import { ApiCallError, fetchBillingPlans, fetchHealth, fetchState, postTurn, trackClientEvent } from "./api";
 import { LiveSttSession } from "./lib/liveStt";
 import { CallPanel } from "./components/CallPanel";
+import { CheckoutModal } from "./components/CheckoutModal";
 import { Header } from "./components/Header";
 import { SidePanel } from "./components/SidePanel";
-import type { ApiError, CallRecord, Health, Phase, StateResponse, TurnResponse } from "./types";
+import type { ApiError, BillingPlansResponse, CallRecord, Health, Phase, StateResponse, TurnResponse } from "./types";
 
 function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -27,6 +28,9 @@ export default function App() {
   const [liveText, setLiveText] = useState("");
   /** True from the first Talk click until the caller taps End call. */
   const [inCall, setInCall] = useState(false);
+  const [plansData, setPlansData] = useState<BillingPlansResponse | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [checkoutBanner, setCheckoutBanner] = useState<"success" | "cancelled" | null>(null);
 
   const sessionRef = useRef<LiveSttSession | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -58,12 +62,28 @@ export default function App() {
 
   useEffect(() => {
     void fetchHealth().then(setHealth);
+    void fetchBillingPlans().then(setPlansData);
     void refreshState();
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get("checkout");
+    if (status === "success" || status === "cancelled") {
+      setCheckoutBanner(status);
+      params.delete("checkout");
+      params.delete("session_id");
+      const nextSearch = params.toString();
+      const nextUrl = window.location.pathname + (nextSearch ? "?" + nextSearch : "") + window.location.hash;
+      window.history.replaceState(null, "", nextUrl);
+    }
     return () => {
       sessionRef.current?.cancel();
       audioRef.current?.pause();
     };
   }, [refreshState]);
+
+  const openCheckout = useCallback((source: string) => {
+    setCheckoutOpen(true);
+    trackClientEvent("checkout_modal_opened", { source });
+  }, []);
 
   const startAudio = useCallback(
     (base64: string, mime: string, onFirstPlay: () => void, onEnd: () => void) => {
@@ -264,6 +284,7 @@ export default function App() {
     callGenRef.current = gen;
     inCallRef.current = true;
     setInCall(true);
+    trackClientEvent("demo_call_started", { source: "talk_button" });
     beginListening(gen);
   }, [phase, abortCall, beginListening]);
 
@@ -278,11 +299,34 @@ export default function App() {
 
   return (
     <div className="app">
-      <Header health={health} />
+      <Header health={health} onOpenCheckout={() => openCheckout("header")} />
+
+      {checkoutBanner === "success" && (
+        <div className="checkout-banner checkout-banner-ok" role="status">
+          <div>
+            <b>Welcome to RingZero.</b> Your AI receptionist subscription is active &mdash; check your email for your
+            Stripe receipt and dedicated line onboarding details.
+          </div>
+          <button type="button" className="checkout-banner-close" onClick={() => setCheckoutBanner(null)} aria-label="Dismiss">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {checkoutBanner === "cancelled" && (
+        <div className="checkout-banner checkout-banner-muted" role="status">
+          <div>
+            Checkout cancelled &mdash; no charge was made. Test another live call below or resume anytime.
+          </div>
+          <button type="button" className="checkout-banner-close" onClick={() => setCheckoutBanner(null)} aria-label="Dismiss">
+            ✕
+          </button>
+        </div>
+      )}
 
       <section className="hero">
         <div className="hero-left">
-          <div className="eyebrow">Fireworks Ultra-fast Buildathon &middot; Startup track &middot; Nexus Auto (open weights)</div>
+          <div className="eyebrow">24/7 AI Receptionist &middot; HVAC &middot; Plumbing &middot; Dental &middot; Legal</div>
           <h1>
             Answer on the <span className="hl">first ring.</span>
           </h1>
@@ -309,6 +353,14 @@ export default function App() {
           <div className="math-foot">
             One recovered job pays for <b>{months > 0 ? months : 26}</b> months.
           </div>
+          <button
+            type="button"
+            className="cta-primary cta-block hero-cta"
+            onClick={() => openCheckout("hero_math_card")}
+            data-testid="hero-get-ringzero"
+          >
+            Get RingZero ($299/mo) &rarr;
+          </button>
         </div>
       </section>
 
@@ -329,8 +381,10 @@ export default function App() {
           onTalk={() => void handleTalk()}
           onReplay={replay}
         />
-        <SidePanel state={state} />
+        <SidePanel state={state} onOpenCheckout={() => openCheckout("side_revenue_card")} />
       </main>
+
+      <CheckoutModal open={checkoutOpen} plansData={plansData} onClose={() => setCheckoutOpen(false)} />
 
       <footer className="foot">
         <div>
