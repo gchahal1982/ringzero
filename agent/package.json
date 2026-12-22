@@ -1,0 +1,25 @@
+{
+  "name": "ringzero-livekit-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RingZero LiveKit Agents telephony & WebRTC worker bridging LiveKit Cloud rooms/SIP, Prism Cartesia voice (sonic-3 / ink-whisper), and RingZero desk booking callbacks.",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js",
+    "dev": "tsc -p tsconfig.json && node dist/index.js",
+    "check:env": "node -e \"import('./dist/config.js').then((m) => console.log(JSON.stringify(m.readinessSummary(), null, 2)))\""
+  },
+  "dependencies": {
+    "@livekit/agents": "^1.0.0",
+    "livekit-server-sdk": "^2.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.2"
+  }
+}

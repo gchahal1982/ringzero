@@ -1,0 +1,56 @@
+# Render Blueprint — RingZero LiveKit Agents Telephony & WebRTC Worker
+#
+# Credit Pool:   Render Startup Credit ($5,000, expires 2027-10-31)
+# Monthly Cost:  ~$25/mo (plan: standard, 2 GB RAM, 1 CPU) — strictly inside
+#                AuraOne's $400/mo combined Render budget cap across all blueprints.
+# Why Render:    Cloudflare Pages Functions cannot hold persistent WebRTC/SIP media
+#                sessions. This background worker runs continuously on Render and
+#                bridges LiveKit Cloud rooms & PSTN SIP trunks <-> Prism Cartesia
+#                (sonic-3 / ink-whisper) <-> RingZero desk booking callbacks.
+# Wind-Down:     MIGRATION CHECKPOINT 2027-10-15 (16 days before 2027-10-31 credit
+#                expiry): verify remaining Render credit balance and either renew
+#                credits or migrate ringzero-livekit-agent before cash billing starts.
+# Security:      All secrets use sync: false and are injected via Render Dashboard /
+#                Render API / env group — never committed to git.
+
+services:
+  - type: worker
+    name: ringzero-livekit-agent
+    runtime: node
+    rootDir: agent
+    region: oregon
+    plan: standard
+    autoDeploy: true
+    buildCommand: npm install --no-audit --no-fund && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LIVEKIT_AGENT_NAME
+        value: ringzero-livekit-agent
+      - key: PRISM_BASE_URL
+        value: https://prism.auraone.ai
+      - key: FIREWORKS_BASE_URL
+        value: https://api.fireworks.ai
+      - key: RINGZERO_API_URL
+        value: https://ringzero.auraone.ai
+      - key: PRISM_MNEMOVERSE_ENABLED
+        value: "false"
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: PRISM_API_KEY
+        sync: false
+      - key: FIREWORKS_API_KEY
+        sync: false
+      - key: RINGZERO_AGENT_CALLBACK_TOKEN
+        sync: false
+      - key: MIXPANEL_TOKEN
+        sync: false
+      - key: NANGO_SECRET_KEY
+        sync: false
+      - key: PYAI_API_KEY
+        sync: false

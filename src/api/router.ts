@@ -2,15 +2,21 @@
  * RingZero — Cloudflare Pages Functions API (single catch-all at /api/*).
  *
  * Routes:
- *   GET  /api/health            -> live service + voice + Stripe billing + telemetry readiness
- *   GET  /api/state             -> business profile, today's slots, bookings, recent calls, stats
- *   POST /api/stt               -> raw audio body (webm/wav/ogg/mp3) -> Prism Cartesia STT transcript
- *   POST /api/stt/token         -> short-lived STT-only Cartesia WebSocket access token via Prism
- *   POST /api/turn              -> { transcript, sttMs? } -> Nexus Auto + booking tools + Cartesia TTS
- *   GET  /api/billing/plans     -> commercial subscription plans ($299/mo, $2,990/yr) & verticals
- *   POST /api/billing/checkout  -> creates live Stripe Checkout subscription session (cs_live_)
- *   POST /api/billing/webhook   -> verifies Stripe-Signature HMAC-SHA256 & persists subscribers in KV DESK
- *   POST /api/events            -> same-origin allowlisted funnel telemetry (PostHog + Datadog)
+ *   GET  /api/health                       -> live service + voice + billing + LiveKit + PyAI + Mnemoverse + Nango + telemetry readiness
+ *   GET  /api/state                        -> business profile, today's slots, bookings, recent calls, stats
+ *   POST /api/stt                          -> raw audio body (webm/wav/ogg/mp3) -> Prism Cartesia STT transcript
+ *   POST /api/stt/token                    -> short-lived STT-only Cartesia WebSocket access token via Prism
+ *   POST /api/voice/livekit-token          -> Web Crypto HMAC-SHA256 LiveKit room JWT for full-duplex WebRTC calls
+ *   POST /api/telephony/provision          -> idempotent LiveKit SIP inbound trunk + dispatch rule per paying tenant
+ *   POST /api/telephony/outbound-reminder  -> PyAI outbound confirmation/reminder call + Tranche-2 ledger metering
+ *   GET  /api/telephony/pyai-ledger        -> PyAI org spend/minute ledger toward $2,000 Tranche-2 unlock
+ *   GET  /api/integrations/calendar/status -> Nango calendar/FSM readiness & supported providers
+ *   POST /api/integrations/calendar/sync   -> sync booking to Google Calendar / Cal.com / ServiceTitan / Jobber via Nango
+ *   POST /api/turn                         -> { transcript, sttMs?, callerPhone? } -> Nexus Auto + Mnemoverse + booking tools + Cartesia TTS
+ *   GET  /api/billing/plans                -> commercial subscription plans ($299/mo, $2,990/yr) & verticals
+ *   POST /api/billing/checkout             -> creates live Stripe Checkout subscription session (cs_live_)
+ *   POST /api/billing/webhook              -> verifies Stripe-Signature HMAC-SHA256 & persists subscribers in KV DESK
+ *   POST /api/events                       -> same-origin allowlisted funnel telemetry (PostHog + Datadog + Mixpanel)
  *
  * Security:
  *   - All secrets (FIREWORKS_API_KEY, PRISM_API_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
@@ -33,8 +39,30 @@ import {
 } from "../../src/core/billing.js";
 import { BUSINESS, dateParts } from "../../src/core/business.js";
 import { runTurn, type DeskStore } from "../../src/core/desk.js";
+import {
+  LiveKitError,
+  livekitConfigured,
+  mintLiveKitRoomToken,
+  provisionLiveKitSipTenant,
+} from "../../src/core/livekit.js";
 import { MemoryStore } from "../../src/core/memoryStore.js";
+import {
+  mnemoverseConfigured,
+  recallCallerMemory,
+  retainCallerMemory,
+} from "../../src/core/mnemoverse.js";
+import {
+  isNangoCalendarProvider,
+  nangoConfigured,
+  syncBookingToCustomerCalendar,
+} from "../../src/core/nangoCalendar.js";
 import { chatCompletion, NexusError } from "../../src/core/nexus.js";
+import {
+  getPyaiLedger,
+  pyaiConfigured,
+  triggerPyaiOutboundCall,
+  type PyaiCallKind,
+} from "../../src/core/pyai.js";
 import { emitTelemetry, telemetryConfigured } from "../../src/core/telemetry.js";
 import type { Booking, CallRecord } from "../../src/core/types.js";
 import { stt, tts, VoiceError } from "../../src/core/voice.js";
@@ -54,6 +82,19 @@ export interface Env {
   PRISM_API_KEY?: string;
   FIREWORKS_BASE_URL?: string;
   PRISM_BASE_URL?: string;
+  PRISM_MNEMOVERSE_ENABLED?: string;
+  LIVEKIT_URL?: string;
+  LIVEKIT_API_KEY?: string;
+  LIVEKIT_API_SECRET?: string;
+  LIVEKIT_SIP_DOMAIN?: string;
+  LIVEKIT_SIP_TRUNK_ENABLED?: string;
+  PYAI_API_KEY?: string;
+  PYAI_ORG_ID?: string;
+  PYAI_BASE_URL?: string;
+  PYAI_COST_PER_MINUTE_USD?: string;
+  PYAI_HARD_CAP_USD?: string;
+  NANGO_SECRET_KEY?: string;
+  NANGO_BASE_URL?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_MONTHLY?: string;
@@ -62,6 +103,8 @@ export interface Env {
   POSTHOG_HOST?: string;
   DD_API_KEY?: string;
   DD_SITE?: string;
+  MIXPANEL_TOKEN?: string;
+  MIXPANEL_HOST?: string;
   DESK?: KVLike;
 }
 
@@ -366,6 +409,10 @@ async function handleTurn(
     typeof body.sttMs === "number" && Number.isFinite(body.sttMs) && body.sttMs >= 0 && body.sttMs <= 60000
       ? Math.round(body.sttMs)
       : undefined;
+  const callerPhone =
+    typeof body.callerPhone === "string" && body.callerPhone.trim().length > 0 && body.callerPhone.trim().length <= 40
+      ? body.callerPhone.trim()
+      : undefined;
 
   if (!env.FIREWORKS_API_KEY) {
     return json({ error: "nexus_key_missing", message: "FIREWORKS_API_KEY is not configured on the server" }, 503);
@@ -374,11 +421,13 @@ async function handleTurn(
   const store = makeStore(env);
   const nexusKey = env.FIREWORKS_API_KEY;
   const voiceKey = env.PRISM_API_KEY;
+  const memoryActive = mnemoverseConfigured(env).active;
 
   try {
     const result = await runTurn({
       transcript,
       ...(sttMs !== undefined ? { sttMs } : {}),
+      ...(callerPhone ? { callerPhone } : {}),
       deps: {
         llm: (messages) =>
           chatCompletion(
@@ -408,6 +457,15 @@ async function handleTurn(
               },
             }
           : {}),
+        ...(memoryActive
+          ? {
+              memory: {
+                recall: (phone, query) => recallCallerMemory(env, { phone, query }),
+                retain: (entry) => retainCallerMemory(env, entry),
+              },
+            }
+          : {}),
+        ...(waitUntil ? { waitUntil } : {}),
         store,
       },
     });
@@ -450,6 +508,25 @@ async function handleTurn(
         },
         waitUntil,
       );
+
+      const outboundPhone = result.record.booking.phone ?? callerPhone;
+      if (outboundPhone && pyaiConfigured(env).configured) {
+        const pyaiTask = triggerPyaiOutboundCall({
+          env,
+          store: makeSubscriberStore(env),
+          input: {
+            kind: "booking_confirmation",
+            toPhone: outboundPhone,
+            businessName: BUSINESS.name,
+            slot: result.record.booking.slot,
+            dateLabel: result.record.booking.dateLabel,
+            bookingId: result.record.booking.id,
+            ...(result.record.booking.callerName ? { callerName: result.record.booking.callerName } : {}),
+          },
+        }).catch(() => undefined);
+        if (waitUntil) waitUntil(pyaiTask);
+        else void pyaiTask;
+      }
     }
 
     return json({
@@ -474,6 +551,304 @@ async function handleTurn(
     }
     return json({ error: "turn_failed", message: err instanceof Error ? err.message : "unknown error" }, 500);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Handlers — LiveKit WebRTC, SIP Telephony, PyAI Outbound & Nango Calendar Sync
+// ---------------------------------------------------------------------------
+
+async function handleLiveKitToken(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  if (!livekitConfigured(env).configured) {
+    return json(
+      {
+        error: "livekit_not_configured",
+        message: "LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must be configured on the server.",
+      },
+      503,
+    );
+  }
+
+  let body: Record<string, unknown> = {};
+  const rawText = await request.text();
+  if (rawText.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return badRequest("body must be a JSON object");
+      }
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return badRequest("body must be JSON");
+    }
+  }
+
+  const roomName = typeof body.roomName === "string" ? body.roomName : undefined;
+  const identity = typeof body.identity === "string" ? body.identity : undefined;
+  const participantName = typeof body.callerName === "string" ? body.callerName : undefined;
+  const ttlSeconds =
+    typeof body.ttlSeconds === "number" && Number.isFinite(body.ttlSeconds) ? body.ttlSeconds : undefined;
+  const metadata: Record<string, unknown> = { app: "ringzero" };
+  if (typeof body.tenantId === "string" && body.tenantId.trim()) metadata.tenantId = body.tenantId.trim().slice(0, 80);
+  if (typeof body.callerPhone === "string" && body.callerPhone.trim()) {
+    metadata.callerPhone = body.callerPhone.trim().slice(0, 40);
+  }
+
+  try {
+    const minted = await mintLiveKitRoomToken({
+      env,
+      ...(roomName ? { roomName } : {}),
+      ...(identity ? { identity } : {}),
+      ...(participantName ? { participantName } : {}),
+      ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+      metadata,
+    });
+
+    emitTelemetry(
+      env,
+      {
+        event: "ringzero_livekit_token_minted",
+        distinctId: minted.identity,
+        properties: {
+          roomName: minted.roomName,
+          expiresIn: minted.expiresIn,
+        },
+      },
+      waitUntil,
+    );
+
+    return json({ ok: true, ...minted });
+  } catch (err) {
+    if (err instanceof LiveKitError) {
+      return json({ error: err.code, message: err.message }, err.status);
+    }
+    return json({ error: "livekit_token_failed", message: "Could not mint LiveKit room token." }, 500);
+  }
+}
+
+async function handleTelephonyProvision(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  if (!livekitConfigured(env).sipReady) {
+    return json(
+      {
+        error: "livekit_sip_not_configured",
+        message: "LiveKit SIP credentials (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET) are not configured on the server.",
+      },
+      503,
+    );
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return badRequest("body must be a JSON object");
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return badRequest("body must be JSON");
+  }
+
+  const phoneNumbers = Array.isArray(body.phoneNumbers)
+    ? body.phoneNumbers.filter((x): x is string => typeof x === "string")
+    : typeof body.phoneNumber === "string"
+      ? [body.phoneNumber]
+      : [];
+
+  try {
+    const provisioned = await provisionLiveKitSipTenant({
+      env,
+      store: makeSubscriberStore(env),
+      input: {
+        ...(typeof body.tenantId === "string" ? { tenantId: body.tenantId } : {}),
+        ...(typeof body.subscriptionId === "string" ? { subscriptionId: body.subscriptionId } : {}),
+        ...(typeof body.businessName === "string" ? { businessName: body.businessName } : {}),
+        ...(typeof body.vertical === "string" ? { vertical: body.vertical } : {}),
+        phoneNumbers,
+        ...(Array.isArray(body.allowedAddresses)
+          ? { allowedAddresses: body.allowedAddresses.filter((x): x is string => typeof x === "string") }
+          : {}),
+        ...(typeof body.roomPrefix === "string" ? { roomPrefix: body.roomPrefix } : {}),
+        ...(typeof body.agentName === "string" ? { agentName: body.agentName } : {}),
+        ...(body.force === true ? { force: true } : {}),
+      },
+    });
+
+    emitTelemetry(
+      env,
+      {
+        event: "ringzero_telephony_provisioned",
+        distinctId: provisioned.tenant.tenantId,
+        properties: {
+          idempotent: provisioned.idempotent,
+          phoneCount: provisioned.tenant.phoneNumbers.length,
+          inboundTrunkId: provisioned.tenant.inboundTrunkId,
+          dispatchRuleId: provisioned.tenant.dispatchRuleId,
+        },
+      },
+      waitUntil,
+    );
+
+    return json({ ok: true, ...provisioned }, provisioned.idempotent ? 200 : 201);
+  } catch (err) {
+    if (err instanceof LiveKitError) {
+      return json({ error: err.code, message: err.message }, err.status);
+    }
+    return json({ error: "telephony_provision_failed", message: "Could not provision LiveKit SIP telephony." }, 500);
+  }
+}
+
+async function handlePyaiOutboundReminder(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return badRequest("body must be a JSON object");
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return badRequest("body must be JSON");
+  }
+
+  const toPhone = typeof body.toPhone === "string" ? body.toPhone.trim() : "";
+  const slot = typeof body.slot === "string" ? body.slot.trim() : "";
+  const dateLabel = typeof body.dateLabel === "string" ? body.dateLabel.trim() : "";
+  if (!toPhone || !slot || !dateLabel) {
+    return badRequest("toPhone, slot, and dateLabel are required");
+  }
+
+  const kind: PyaiCallKind =
+    body.kind === "appointment_reminder" ? "appointment_reminder" : "booking_confirmation";
+  const businessName =
+    typeof body.businessName === "string" && body.businessName.trim() ? body.businessName.trim() : BUSINESS.name;
+
+  const outcome = await triggerPyaiOutboundCall({
+    env,
+    store: makeSubscriberStore(env),
+    input: {
+      kind,
+      toPhone,
+      businessName,
+      slot,
+      dateLabel,
+      ...(typeof body.bookingId === "string" && body.bookingId.trim() ? { bookingId: body.bookingId.trim() } : {}),
+      ...(typeof body.callerName === "string" && body.callerName.trim() ? { callerName: body.callerName.trim() } : {}),
+      ...(typeof body.estimatedMinutes === "number" && Number.isFinite(body.estimatedMinutes)
+        ? { estimatedMinutes: body.estimatedMinutes }
+        : {}),
+    },
+  });
+
+  if (!outcome.ok) {
+    return json({ error: outcome.error, status: outcome.status ?? 502 }, 502);
+  }
+
+  if (!outcome.skipped) {
+    emitTelemetry(
+      env,
+      {
+        event: "ringzero_pyai_outbound_call",
+        distinctId: outcome.callId,
+        properties: {
+          kind: outcome.kind,
+          orgId: outcome.orgId,
+          estimatedSpendUsd: outcome.ledger.estimatedSpendUsd,
+          tranche2Unlocked: outcome.ledger.tranche2Unlocked,
+        },
+      },
+      waitUntil,
+    );
+  }
+
+  return json(outcome, outcome.skipped ? 200 : 202);
+}
+
+async function handleCalendarSync(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  if (!nangoConfigured(env).configured) {
+    return json(
+      { error: "nango_not_configured", message: "NANGO_SECRET_KEY is not configured on the server." },
+      503,
+    );
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return badRequest("body must be a JSON object");
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return badRequest("body must be JSON");
+  }
+
+  const provider = typeof body.provider === "string" ? body.provider.trim() : "";
+  const connectionId = typeof body.connectionId === "string" ? body.connectionId.trim() : "";
+  const rawBooking = body.booking;
+  if (!isNangoCalendarProvider(provider)) {
+    return badRequest("provider must be one of google-calendar, cal-com, servicetitan, jobber");
+  }
+  if (!connectionId) {
+    return badRequest("connectionId is required");
+  }
+  if (!rawBooking || typeof rawBooking !== "object" || Array.isArray(rawBooking)) {
+    return badRequest("booking object is required");
+  }
+  const b = rawBooking as Record<string, unknown>;
+  if (typeof b.id !== "string" || typeof b.slot !== "string" || typeof b.dateKey !== "string" || typeof b.dateLabel !== "string") {
+    return badRequest("booking must include id, slot, dateKey, and dateLabel");
+  }
+
+  const booking: Booking = {
+    id: b.id,
+    slot: b.slot,
+    dateKey: b.dateKey,
+    dateLabel: b.dateLabel,
+    createdAt: typeof b.createdAt === "string" ? b.createdAt : new Date().toISOString(),
+    ...(typeof b.callerName === "string" ? { callerName: b.callerName } : {}),
+    ...(typeof b.phone === "string" ? { phone: b.phone } : {}),
+  };
+
+  const result = await syncBookingToCustomerCalendar({
+    env,
+    provider,
+    connectionId,
+    ...(typeof body.providerConfigKey === "string" ? { providerConfigKey: body.providerConfigKey } : {}),
+    booking,
+    ...(typeof body.businessName === "string" ? { businessName: body.businessName } : {}),
+    ...(typeof body.timeZone === "string" ? { timeZone: body.timeZone } : {}),
+    ...(typeof body.serviceTitanTenantId === "string" ? { serviceTitanTenantId: body.serviceTitanTenantId } : {}),
+  });
+
+  if (!result.ok) {
+    return json({ error: result.error, provider: result.provider, status: result.status ?? 502 }, 502);
+  }
+
+  if (!result.skipped) {
+    emitTelemetry(
+      env,
+      {
+        event: "ringzero_calendar_synced",
+        distinctId: booking.id,
+        properties: {
+          provider: result.provider,
+          connectionId: result.connectionId,
+          externalId: result.externalId ?? null,
+        },
+      },
+      waitUntil,
+    );
+  }
+
+  return json(result);
 }
 
 // ---------------------------------------------------------------------------
@@ -658,6 +1033,13 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       hasNexusKey: Boolean(env.FIREWORKS_API_KEY),
       hasVoiceKey: Boolean(env.PRISM_API_KEY),
       voiceReady: Boolean(env.FIREWORKS_API_KEY && env.PRISM_API_KEY),
+      livekit: livekitConfigured(env),
+      pyai: pyaiConfigured(env),
+      mnemoverse: mnemoverseConfigured(env),
+      nango: {
+        configured: nangoConfigured(env).configured,
+        providers: nangoConfigured(env).providers,
+      },
       billing: {
         configured: Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET),
         stripe: Boolean(env.STRIPE_SECRET_KEY),
@@ -682,6 +1064,32 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (route === "stt/token") {
     if (method !== "POST") return methodNotAllowed();
     return handleSttToken(env);
+  }
+  if (route === "voice/livekit-token") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleLiveKitToken(request, env, waitUntil);
+  }
+  if (route === "telephony/provision") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleTelephonyProvision(request, env, waitUntil);
+  }
+  if (route === "telephony/outbound-reminder") {
+    if (method !== "POST") return methodNotAllowed();
+    return handlePyaiOutboundReminder(request, env, waitUntil);
+  }
+  if (route === "telephony/pyai-ledger") {
+    if (method !== "GET") return methodNotAllowed();
+    const ledger = await getPyaiLedger(makeSubscriberStore(env), env);
+    return json({ ok: true, configured: pyaiConfigured(env).configured, ledger });
+  }
+  if (route === "integrations/calendar/status") {
+    if (method !== "GET") return methodNotAllowed();
+    const status = nangoConfigured(env);
+    return json({ ok: true, configured: status.configured, providers: status.providers });
+  }
+  if (route === "integrations/calendar/sync") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleCalendarSync(request, env, waitUntil);
   }
   if (route === "turn") {
     if (method !== "POST") return methodNotAllowed();
@@ -713,6 +1121,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         "GET /api/state",
         "POST /api/stt",
         "POST /api/stt/token",
+        "POST /api/voice/livekit-token",
+        "POST /api/telephony/provision",
+        "POST /api/telephony/outbound-reminder",
+        "GET /api/telephony/pyai-ledger",
+        "GET /api/integrations/calendar/status",
+        "POST /api/integrations/calendar/sync",
         "POST /api/turn",
         "GET /api/billing/plans",
         "POST /api/billing/checkout",

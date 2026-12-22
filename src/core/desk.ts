@@ -2,9 +2,21 @@
 // (book_slot, send_sms) -> Cartesia TTS. Pure orchestration; all I/O is injected.
 
 import { BUSINESS, dateParts, smsConfirmation } from "./business.js";
+import {
+  formatCallerMemoryPrompt,
+  type CallerMemory,
+  type CallerMemoryWrite,
+} from "./mnemoverse.js";
 import type { ChatMessage, LlmResult } from "./nexus.js";
 import { availableSlots } from "./tools.js";
 import type { Booking, CallRecord, ToolCall, Usage } from "./types.js";
+
+export type { CallerMemory, CallerMemoryWrite };
+
+export interface CallerMemoryHook {
+  recall(phone: string, query: string): Promise<CallerMemory | null>;
+  retain(entry: CallerMemoryWrite): Promise<unknown>;
+}
 
 export interface DeskStore {
   getBookings(dateKey: string): Promise<Booking[]>;
@@ -24,6 +36,8 @@ export interface TurnDeps {
   llm: (messages: ChatMessage[]) => Promise<LlmResult>;
   tts?: (text: string) => Promise<DeskTtsResult>;
   store: DeskStore;
+  memory?: CallerMemoryHook;
+  waitUntil?: (promise: Promise<unknown>) => void;
   now?: () => Date;
   newId?: () => string;
 }
@@ -41,12 +55,18 @@ export interface ModelDecision {
   intent?: string;
 }
 
-export function buildSystemPrompt(args: { dateLabel: string; available: string[] }): string {
+export function buildSystemPrompt(args: {
+  dateLabel: string;
+  available: string[];
+  callerMemory?: CallerMemory | null;
+}): string {
   const slots = args.available.length > 0 ? args.available.join(" | ") : "(fully booked today)";
+  const memoryLine = formatCallerMemoryPrompt(args.callerMemory);
   return [
     "You are the AI voice front desk for " + BUSINESS.name + ", an HVAC company in " + BUSINESS.city + ".",
     "You answer on the first ring, 24/7. Every call you answer is a job a competitor did not get.",
     "Today is " + args.dateLabel + ". Available appointment windows today: " + slots + ".",
+    ...(memoryLine ? ["", memoryLine] : []),
     "",
     "You are on a PHONE CALL. Keep \"speech\" under 16 words: one or two short spoken sentences. No lists, no markdown, no emojis.",
     "When the caller describes a problem (AC out, heat out, etc.) and wants service today, book the FIRST available window in the list immediately. Never ask permission, and never ask for the caller's name or phone number before booking — just confirm the booking and say the text confirmation is on the way.",
@@ -120,6 +140,8 @@ export function parseDecision(text: string): ModelDecision {
 export async function runTurn(input: {
   transcript: string;
   sttMs?: number;
+  callerPhone?: string;
+  callerMemory?: CallerMemory | null;
   deps: TurnDeps;
 }): Promise<TurnResult> {
   const { deps } = input;
@@ -143,8 +165,17 @@ export async function runTurn(input: {
     at: new Date().toISOString(),
   });
 
+  let callerMemory: CallerMemory | null = input.callerMemory ?? null;
+  if (!callerMemory && deps.memory && input.callerPhone) {
+    try {
+      callerMemory = await deps.memory.recall(input.callerPhone, input.transcript);
+    } catch {
+      callerMemory = null;
+    }
+  }
+
   const messages: ChatMessage[] = [
-    { role: "system", content: buildSystemPrompt({ dateLabel, available }) },
+    { role: "system", content: buildSystemPrompt({ dateLabel, available, callerMemory }) },
     { role: "user", content: input.transcript },
   ];
 
@@ -260,6 +291,27 @@ export async function runTurn(input: {
     ...(ttsError ? { error: "tts_failed: " + ttsError } : {}),
   };
   await deps.store.addCall(record);
+
+  const memoryPhone = decision.phone ?? input.callerPhone;
+  if (deps.memory && memoryPhone) {
+    const callerName = decision.callerName ?? callerMemory?.callerName;
+    const writePromise = Promise.resolve()
+      .then(() =>
+        deps.memory!.retain({
+          phone: memoryPhone,
+          ...(callerName ? { callerName } : {}),
+          transcript: input.transcript,
+          reply: decision.speech,
+          booking,
+        }),
+      )
+      .catch(() => undefined);
+    if (typeof deps.waitUntil === "function") {
+      deps.waitUntil(writePromise);
+    } else {
+      void writePromise;
+    }
+  }
 
   const result: TurnResult = { record };
   if (audio) result.audio = audio;

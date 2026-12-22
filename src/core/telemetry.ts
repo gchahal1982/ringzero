@@ -1,10 +1,10 @@
 /**
- * Non-blocking PostHog (project 309065) + Datadog telemetry for RingZero.
+ * Non-blocking PostHog (project 309065) + Datadog + Mixpanel telemetry for RingZero.
  *
  * All dispatches are scheduled via Cloudflare Pages `context.waitUntil(...)` so they
  * never add latency to voice turns or checkout responses, and fail silently if an upstream
- * collector is unreachable. When neither POSTHOG_API_KEY nor DD_API_KEY is configured,
- * zero outbound requests are made.
+ * collector is unreachable. When none of POSTHOG_API_KEY, DD_API_KEY, or MIXPANEL_TOKEN
+ * is configured, zero outbound requests are made.
  */
 
 export interface TelemetryEnv {
@@ -12,6 +12,8 @@ export interface TelemetryEnv {
   POSTHOG_HOST?: string;
   DD_API_KEY?: string;
   DD_SITE?: string;
+  MIXPANEL_TOKEN?: string;
+  MIXPANEL_HOST?: string;
 }
 
 export interface TelemetryEvent {
@@ -20,10 +22,15 @@ export interface TelemetryEvent {
   properties?: Record<string, string | number | boolean | null | undefined>;
 }
 
-export function telemetryConfigured(env: TelemetryEnv): { posthog: boolean; datadog: boolean } {
+export function telemetryConfigured(env: TelemetryEnv): {
+  posthog: boolean;
+  datadog: boolean;
+  mixpanel: boolean;
+} {
   return {
     posthog: Boolean(env.POSTHOG_API_KEY),
     datadog: Boolean(env.DD_API_KEY),
+    mixpanel: Boolean(env.MIXPANEL_TOKEN),
   };
 }
 
@@ -35,7 +42,8 @@ export function emitTelemetry(
 ): void {
   const hasPosthog = Boolean(env.POSTHOG_API_KEY);
   const hasDatadog = Boolean(env.DD_API_KEY);
-  if (!hasPosthog && !hasDatadog) return;
+  const hasMixpanel = Boolean(env.MIXPANEL_TOKEN);
+  if (!hasPosthog && !hasDatadog && !hasMixpanel) return;
 
   const props: Record<string, string | number | boolean | null> = {};
   for (const [k, v] of Object.entries(payload.properties ?? {})) {
@@ -86,6 +94,38 @@ export function emitTelemetry(
             distinct_id: distinctId,
             event: payload.event,
             attributes: props,
+          },
+        ]),
+      }).catch(() => undefined),
+    );
+  }
+
+  if (hasMixpanel && env.MIXPANEL_TOKEN) {
+    const mixpanelHost = (env.MIXPANEL_HOST || "https://api.mixpanel.com").replace(/\/+$/, "");
+    const insertId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `rz-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    tasks.push(
+      fetchImpl(`${mixpanelHost}/track`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "text/plain",
+        },
+        body: JSON.stringify([
+          {
+            event: payload.event,
+            properties: {
+              token: env.MIXPANEL_TOKEN,
+              distinct_id: distinctId,
+              time: Math.floor(Date.now() / 1000),
+              $insert_id: insertId,
+              app: "ringzero",
+              service: "ringzero",
+              $lib: "ringzero-pages",
+              ...props,
+            },
           },
         ]),
       }).catch(() => undefined),
