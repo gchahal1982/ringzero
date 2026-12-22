@@ -65,7 +65,15 @@ import {
 } from "../../src/core/pyai.js";
 import { emitTelemetry, telemetryConfigured } from "../../src/core/telemetry.js";
 import type { Booking, CallRecord } from "../../src/core/types.js";
-import { stt, tts, VoiceError } from "../../src/core/voice.js";
+import {
+  DEFAULT_DEEPGRAM_STT_MODEL,
+  DEFAULT_MURF_TTS_MODEL,
+  parseSttProvider,
+  parseTtsProvider,
+  stt,
+  tts,
+  VoiceError,
+} from "../../src/core/voice.js";
 
 interface KVListResult {
   keys: Array<{ name: string }>;
@@ -83,6 +91,11 @@ export interface Env {
   FIREWORKS_BASE_URL?: string;
   PRISM_BASE_URL?: string;
   PRISM_MNEMOVERSE_ENABLED?: string;
+  TTS_PROVIDER?: string;
+  MURF_VOICE_ID?: string;
+  MURF_TTS_MODEL?: string;
+  STT_PROVIDER?: string;
+  DEEPGRAM_STT_MODEL?: string;
   LIVEKIT_URL?: string;
   LIVEKIT_API_KEY?: string;
   LIVEKIT_API_SECRET?: string;
@@ -368,17 +381,27 @@ async function handleStt(request: Request, env: Env): Promise<Response> {
       : mime.includes("mpeg") || mime.includes("mp3")
         ? "caller.mp3"
         : "caller.wav";
+  const sttProvider = parseSttProvider(env.STT_PROVIDER);
   try {
     const r = await stt(
       {
         apiKey: env.PRISM_API_KEY,
+        sttProvider,
+        ...(env.DEEPGRAM_STT_MODEL ? { deepgramModel: env.DEEPGRAM_STT_MODEL } : {}),
         ...(env.PRISM_BASE_URL ? { baseUrl: env.PRISM_BASE_URL } : {}),
       },
       buf,
       mime,
       filename,
     );
-    return json({ ok: true, text: r.text, sttMs: r.ms, durationSec: r.durationSec ?? null });
+    return json({
+      ok: true,
+      text: r.text,
+      sttMs: r.ms,
+      durationSec: r.durationSec ?? null,
+      provider: r.provider ?? sttProvider,
+      fallbackUsed: Boolean(r.fallbackUsed),
+    });
   } catch (err) {
     if (err instanceof VoiceError) {
       return json({ error: "stt_failed", message: err.message, code: err.code, status: err.status }, 502);
@@ -441,9 +464,13 @@ async function handleTurn(
         ...(voiceKey
           ? {
               tts: async (text: string) => {
+                const ttsProvider = parseTtsProvider(env.TTS_PROVIDER);
                 const t = await tts(
                   {
                     apiKey: voiceKey,
+                    ttsProvider,
+                    ...(env.MURF_VOICE_ID ? { murfVoiceId: env.MURF_VOICE_ID } : {}),
+                    ...(env.MURF_TTS_MODEL ? { murfModel: env.MURF_TTS_MODEL } : {}),
                     ...(env.PRISM_BASE_URL ? { baseUrl: env.PRISM_BASE_URL } : {}),
                   },
                   text,
@@ -1049,7 +1076,19 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       },
       telemetry: telemetryConfigured(env),
       model: "auto",
-      voice: "cartesia/sonic-3",
+      voice:
+        parseTtsProvider(env.TTS_PROVIDER) === "murf"
+          ? `murf/${env.MURF_TTS_MODEL?.trim() || DEFAULT_MURF_TTS_MODEL}`
+          : "cartesia/sonic-3",
+      voiceProviders: {
+        tts: parseTtsProvider(env.TTS_PROVIDER),
+        stt: parseSttProvider(env.STT_PROVIDER),
+        sttModel:
+          parseSttProvider(env.STT_PROVIDER) === "deepgram"
+            ? env.DEEPGRAM_STT_MODEL?.trim() || DEFAULT_DEEPGRAM_STT_MODEL
+            : "ink-whisper",
+        fallback: "cartesia",
+      },
       business: { name: BUSINESS.name, city: BUSINESS.city },
     });
   }

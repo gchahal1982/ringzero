@@ -1,8 +1,10 @@
 /**
  * RingZero LiveKit Agents Worker entrypoint (`ringzero-livekit-agent`).
  *
- * Connects LiveKit Cloud rooms & inbound PSTN SIP sessions <-> Prism Cartesia
- * (`ink-whisper` STT + `sonic-3` TTS) <-> RingZero desk booking callback (`/api/turn`).
+ * Connects LiveKit Cloud rooms & inbound PSTN SIP sessions <-> Prism Voice
+ * (Deepgram Nova-3 / Cartesia ink-whisper STT + Murf GEN3 / Cartesia sonic-3 TTS)
+ * + optional LiveKit 7 x $1,000 Partner Inference Pools with Prism-first fallback
+ * <-> RingZero desk booking callback (`/api/turn`).
  *
  * Designed to run as a Render Background Worker (`render.yaml`, `plan: standard`, 2 GB).
  */
@@ -11,117 +13,14 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { defineAgent } from "@livekit/agents";
 import { loadAgentConfig, readinessSummary, type AgentConfig } from "./config.js";
-import { dispatchTurnToRingZeroDesk, type DeskCallbackResult } from "./desk-bridge.js";
-import { recallCallerViaPrism, synthesizeViaPrism, transcribeViaPrism } from "./prism-voice.js";
+import { buildPartnerInferencePlan } from "./partner-inference.js";
 
-export interface LiveKitRoomSessionContext {
-  roomName: string;
-  participantIdentity: string;
-  callerPhone?: string;
-  tenantId?: string;
-  businessName?: string;
-}
-
-export interface VoiceTurnPipelineOutput {
-  transcript: string;
-  sttMs: number;
-  desk: DeskCallbackResult;
-  ttsWav: Uint8Array;
-  ttsMs: number;
-  priorMemories: string[];
-}
-
-/**
- * Extract SIP caller phone & tenant metadata from LiveKit room / participant attributes.
- */
-export function extractSessionContext(params: {
-  roomName: string;
-  roomMetadata?: string;
-  participantIdentity: string;
-  participantAttributes?: Record<string, string>;
-}): LiveKitRoomSessionContext {
-  let meta: Record<string, unknown> = {};
-  if (params.roomMetadata) {
-    try {
-      const parsed: unknown = JSON.parse(params.roomMetadata);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        meta = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // ignore non-JSON room metadata
-    }
-  }
-
-  const attrs = params.participantAttributes ?? {};
-  const callerPhone =
-    attrs["sip.phoneNumber"] ||
-    attrs["sip.trunkPhoneNumber"] ||
-    (typeof meta.callerPhone === "string" ? meta.callerPhone : undefined);
-  const tenantId = typeof meta.tenantId === "string" ? meta.tenantId : undefined;
-  const businessName = typeof meta.businessName === "string" ? meta.businessName : undefined;
-
-  return {
-    roomName: params.roomName,
-    participantIdentity: params.participantIdentity,
-    ...(callerPhone ? { callerPhone } : {}),
-    ...(tenantId ? { tenantId } : {}),
-    ...(businessName ? { businessName } : {}),
-  };
-}
-
-/**
- * Execute one full voice turn for a LiveKit room or SIP caller:
- *   caller audio -> Prism Cartesia STT (`ink-whisper`)
- *                -> optional Prism Mnemoverse caller recall
- *                -> RingZero `/api/turn` desk prompt + KV DESK booking
- *                -> Prism Cartesia TTS (`sonic-3`) if desk audio wasn't returned
- */
-export async function handleLiveKitVoiceTurn(
-  cfg: AgentConfig,
-  session: LiveKitRoomSessionContext,
-  audioBytes: Uint8Array,
-  mime = "audio/wav",
-  fetchImpl: typeof fetch = fetch,
-): Promise<VoiceTurnPipelineOutput> {
-  const sttOut = await transcribeViaPrism(cfg, audioBytes, mime, "caller.wav", fetchImpl);
-  const priorMemories = session.callerPhone
-    ? await recallCallerViaPrism(cfg, session.callerPhone, sttOut.text, session.tenantId, fetchImpl)
-    : [];
-
-  const desk = await dispatchTurnToRingZeroDesk(
-    cfg,
-    {
-      transcript: sttOut.text,
-      sttMs: sttOut.sttMs,
-      ...(session.callerPhone ? { callerPhone: session.callerPhone } : {}),
-      roomName: session.roomName,
-      ...(session.tenantId ? { tenantId: session.tenantId } : {}),
-    },
-    fetchImpl,
-  );
-
-  if (desk.audioBase64) {
-    const buf = Uint8Array.from(Buffer.from(desk.audioBase64, "base64"));
-    return {
-      transcript: sttOut.text,
-      sttMs: sttOut.sttMs,
-      desk,
-      ttsWav: buf,
-      ttsMs: 0,
-      priorMemories,
-    };
-  }
-
-  const ttsOut = await synthesizeViaPrism(cfg, desk.reply, fetchImpl);
-  return {
-    transcript: sttOut.text,
-    sttMs: sttOut.sttMs,
-    desk,
-    ttsWav: ttsOut.wav,
-    ttsMs: ttsOut.ttsMs,
-    priorMemories,
-  };
-}
+export {
+  extractSessionContext,
+  handleLiveKitVoiceTurn,
+  type LiveKitRoomSessionContext,
+  type VoiceTurnPipelineOutput,
+} from "./pipeline.js";
 
 function startOptionalHealthServer(port: number): http.Server {
   const server = http.createServer((req, res) => {
@@ -161,6 +60,14 @@ async function main(): Promise<void> {
     return;
   }
 
+  const partnerPlan = buildPartnerInferencePlan(cfg.partnerInference);
+  if (partnerPlan.downgradeReminderDue) {
+    console.warn(
+      "[ringzero-livekit-agent] LIVEKIT_DOWNGRADE_REMINDER:",
+      `LiveKit Scale ($500/mo) credit expires 2027-11-20 — downgrade to Build/Ship before renewal (checkpoint ${partnerPlan.downgradeReminderDate}).`,
+    );
+  }
+
   const healthServer = cfg.healthPort ? startOptionalHealthServer(cfg.healthPort) : null;
 
   const livekitAgentsPkg = "@livekit/agents";
@@ -180,7 +87,14 @@ async function main(): Promise<void> {
   if (lkAgents.cli && lkAgents.WorkerOptions) {
     console.log(
       "[ringzero-livekit-agent] registering worker",
-      JSON.stringify({ agentName: cfg.agentName, livekitUrl: cfg.livekitUrl, ringzeroApiUrl: cfg.ringzeroApiUrl }),
+      JSON.stringify({
+        agentName: cfg.agentName,
+        livekitUrl: cfg.livekitUrl,
+        ringzeroApiUrl: cfg.ringzeroApiUrl,
+        ttsProvider: cfg.ttsProvider,
+        sttProvider: cfg.sttProvider,
+        partnerInferenceActive: partnerPlan.active,
+      }),
     );
     lkAgents.cli.runApp(
       new lkAgents.WorkerOptions({

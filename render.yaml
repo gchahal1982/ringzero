@@ -36,6 +36,20 @@ services:
         value: https://ringzero.auraone.ai
       - key: PRISM_MNEMOVERSE_ENABLED
         value: "false"
+      - key: TTS_PROVIDER
+        value: cartesia
+      - key: STT_PROVIDER
+        value: cartesia
+      - key: LIVEKIT_PARTNER_INFERENCE_ENABLED
+        value: "false"
+      - key: LIVEKIT_INFERENCE_PREFER_PRISM_FIRST
+        value: "true"
+      - key: LIVEKIT_INFERENCE_STT_MODEL
+        value: deepgram/nova-3
+      - key: LIVEKIT_INFERENCE_TTS_MODEL
+        value: cartesia/sonic-3
+      - key: LIVEKIT_INFERENCE_LLM_MODEL
+        value: openai/gpt-4.1-mini
       - key: LIVEKIT_URL
         sync: false
       - key: LIVEKIT_API_KEY

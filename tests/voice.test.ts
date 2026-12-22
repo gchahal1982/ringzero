@@ -125,4 +125,95 @@ describe("voice: stt", () => {
     const fetchImpl = (async () => new Response(JSON.stringify({ text: "" }), { status: 200 })) as typeof fetch;
     await expect(stt({ apiKey: "prism-test", fetchImpl }, makeWav(1))).rejects.toMatchObject({ code: "empty_transcript" });
   });
+
+  it("routes TTS_PROVIDER=murf through Prism POST /v1/voice/tts (GEN3) and falls back cleanly to Cartesia sonic-3 on error", async () => {
+    const wav = makeWav(1.0);
+    const urls: string[] = [];
+    const murfFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      urls.push(String(input));
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      expect(body.provider).toBe("murf");
+      expect(body.model).toBe("GEN3");
+      return new Response(wav as unknown as BodyInit, {
+        status: 200,
+        headers: { "content-type": "audio/wav" },
+      });
+    }) as typeof fetch;
+
+    const okRes = await tts({ apiKey: "prism-test", ttsProvider: "murf", fetchImpl: murfFetch }, "Booking confirmed.");
+    expect(urls).toEqual(["https://prism.auraone.ai/v1/voice/tts"]);
+    expect(okRes.provider).toBe("murf");
+    expect(okRes.fallbackUsed).toBeUndefined();
+
+    // When Prism Murf returns 503 (e.g. post-2027-02-19 cutoff), fall back to Cartesia sonic-3 automatically
+    const fallbackUrls: string[] = [];
+    const fallbackFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fallbackUrls.push(url);
+      if (url.endsWith("/v1/voice/tts")) {
+        return new Response(JSON.stringify({ error: "murf_cutoff_reached" }), { status: 503 });
+      }
+      return new Response(wav as unknown as BodyInit, {
+        status: 200,
+        headers: { "content-type": "audio/wav" },
+      });
+    }) as typeof fetch;
+
+    const fbRes = await tts({ apiKey: "prism-test", ttsProvider: "murf", fetchImpl: fallbackFetch }, "Booking confirmed.");
+    expect(fallbackUrls).toEqual([
+      "https://prism.auraone.ai/v1/voice/tts",
+      "https://prism.auraone.ai/v1/voice/cartesia/tts/bytes",
+    ]);
+    expect(fbRes.provider).toBe("cartesia");
+    expect(fbRes.fallbackUsed).toBe(true);
+  });
+
+  it("routes STT_PROVIDER=deepgram through Prism POST /v1/voice/transcribe (nova-3) and falls back cleanly to Cartesia ink-whisper", async () => {
+    const urls: string[] = [];
+    const dgFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      urls.push(String(input));
+      const form = init?.body as FormData;
+      expect(form.get("provider")).toBe("deepgram");
+      expect(form.get("model")).toBe("nova-3");
+      expect(form.get("diarize")).toBe("true");
+      return new Response(
+        JSON.stringify({
+          provider: "deepgram",
+          text: "Need a plumber at 3 PM.",
+          duration: 1.8,
+          utterances: [{ speaker: "0", start: 0, end: 1.8, text: "Need a plumber at 3 PM." }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const dgRes = await stt({ apiKey: "prism-test", sttProvider: "deepgram", fetchImpl: dgFetch }, makeWav(1));
+    expect(urls).toEqual(["https://prism.auraone.ai/v1/voice/transcribe"]);
+    expect(dgRes.provider).toBe("deepgram");
+    expect(dgRes.text).toBe("Need a plumber at 3 PM.");
+    expect(dgRes.utterances).toHaveLength(1);
+
+    // When Prism Deepgram fails closed (e.g. 503 awaiting key), automatically fall back to Cartesia ink-whisper
+    const fbUrls: string[] = [];
+    const fbFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fbUrls.push(url);
+      if (url.endsWith("/v1/voice/transcribe")) {
+        return new Response(JSON.stringify({ error: "deepgram_not_configured" }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ text: "Fallback transcript from Cartesia", duration: 1.4 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const fbRes = await stt({ apiKey: "prism-test", sttProvider: "deepgram", fetchImpl: fbFetch }, makeWav(1));
+    expect(fbUrls).toEqual([
+      "https://prism.auraone.ai/v1/voice/transcribe",
+      "https://prism.auraone.ai/v1/voice/cartesia/stt",
+    ]);
+    expect(fbRes.provider).toBe("cartesia");
+    expect(fbRes.fallbackUsed).toBe(true);
+    expect(fbRes.text).toBe("Fallback transcript from Cartesia");
+  });
 });
