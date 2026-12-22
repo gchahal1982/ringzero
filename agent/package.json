@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/index.js",
+    "start": "node dist/index.js start",
     "dev": "tsc -p tsconfig.json && node dist/index.js",
     "check:env": "node -e \"import('./dist/config.js').then((m) => console.log(JSON.stringify(m.readinessSummary(), null, 2)))\""
   },

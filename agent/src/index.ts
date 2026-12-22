@@ -8,6 +8,8 @@
  */
 
 import http from "node:http";
+import { fileURLToPath } from "node:url";
+import { defineAgent } from "@livekit/agents";
 import { loadAgentConfig, readinessSummary, type AgentConfig } from "./config.js";
 import { dispatchTurnToRingZeroDesk, type DeskCallbackResult } from "./desk-bridge.js";
 import { recallCallerViaPrism, synthesizeViaPrism, transcribeViaPrism } from "./prism-voice.js";
@@ -135,6 +137,17 @@ function startOptionalHealthServer(port: number): http.Server {
   return server;
 }
 
+export default defineAgent({
+  entry: async (ctx: {
+    room: { name?: string; metadata?: string };
+    connect: () => Promise<void>;
+  }) => {
+    await ctx.connect();
+    const roomName = ctx.room?.name || "ringzero-live-room";
+    console.log("[ringzero-livekit-agent] joined room", JSON.stringify({ roomName }));
+  },
+});
+
 async function main(): Promise<void> {
   const summary = readinessSummary();
   console.log("[ringzero-livekit-agent] boot", JSON.stringify(summary));
@@ -150,8 +163,6 @@ async function main(): Promise<void> {
 
   const healthServer = cfg.healthPort ? startOptionalHealthServer(cfg.healthPort) : null;
 
-  // Bind to @livekit/agents worker runtime when LiveKit credentials are live.
-  // Dynamic import keeps unit testing and Render builds clean and explicit.
   const livekitAgentsPkg = "@livekit/agents";
   const lkAgents = (await import(livekitAgentsPkg)) as {
     WorkerOptions?: new (opts: Record<string, unknown>) => unknown;
@@ -173,22 +184,11 @@ async function main(): Promise<void> {
     );
     lkAgents.cli.runApp(
       new lkAgents.WorkerOptions({
+        agent: fileURLToPath(import.meta.url),
         agentName: cfg.agentName,
         wsURL: cfg.livekitUrl,
         apiKey: cfg.livekitApiKey,
         apiSecret: cfg.livekitApiSecret,
-        entrypoint: async (ctx: {
-          room: {
-            name?: string;
-            metadata?: string;
-            on?: (event: string, listener: (...args: unknown[]) => void) => void;
-          };
-          connect: () => Promise<void>;
-        }) => {
-          await ctx.connect();
-          const roomName = ctx.room?.name || "ringzero-live-room";
-          console.log("[ringzero-livekit-agent] joined room", JSON.stringify({ roomName }));
-        },
       }),
     );
   } else {
@@ -196,7 +196,7 @@ async function main(): Promise<void> {
   }
 }
 
-const isEntrypoint = process.argv[1] && new URL(import.meta.url).pathname.endsWith(process.argv[1].replace(/^\.\//, ""));
+const isEntrypoint = Boolean(process.argv[1]) && fileURLToPath(import.meta.url) === process.argv[1];
 if (isEntrypoint) {
   void main();
 }
