@@ -169,12 +169,20 @@ describe("ringzero agent: Prism Murf/Deepgram & LiveKit 7 x $1,000 Partner Infer
     expect(JSON.stringify(summary)).not.toContain("super-secret");
   });
 
-  it("supports Prism Murf TTS + Deepgram STT with automatic Cartesia fallback in agent/src/prism-voice.ts", async () => {
+  it("supports Prism Murf -> Fish Audio (s3-pro) -> Cartesia TTS waterfall & Deepgram STT fallback in agent/src/prism-voice.ts", async () => {
     const cfg = loadAgentConfig(baseAgentEnv({ TTS_PROVIDER: "murf", STT_PROVIDER: "deepgram" }));
-    const urls: string[] = [];
-    const fakeFetch = (async (input: RequestInfo | URL) => {
+    const calls: Array<{ url: string; provider?: unknown; model?: unknown }> = [];
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      urls.push(url);
+      let body: Record<string, unknown> = {};
+      if (typeof init?.body === "string") {
+        body = JSON.parse(init.body) as Record<string, unknown>;
+      }
+      calls.push({
+        url,
+        ...(body.provider ? { provider: body.provider } : {}),
+        ...(body.model ? { model: body.model } : {}),
+      });
       if (url.endsWith("/v1/voice/transcribe")) {
         return new Response(JSON.stringify({ error: "deepgram_key_pending" }), { status: 503 });
       }
@@ -182,7 +190,7 @@ describe("ringzero agent: Prism Murf/Deepgram & LiveKit 7 x $1,000 Partner Infer
         return new Response(JSON.stringify({ text: "Furnace making noise", duration: 1.3 }), { status: 200 });
       }
       if (url.endsWith("/v1/voice/tts")) {
-        return new Response(JSON.stringify({ error: "murf_cutoff" }), { status: 503 });
+        return new Response(JSON.stringify({ error: "upstream_unavailable" }), { status: 503 });
       }
       if (url.endsWith("/v1/voice/cartesia/tts/bytes")) {
         return new Response(makeWav(1.0) as unknown as BodyInit, {
@@ -203,12 +211,31 @@ describe("ringzero agent: Prism Murf/Deepgram & LiveKit 7 x $1,000 Partner Infer
     expect(ttsRes.fallbackUsed).toBe(true);
     expect(ttsRes.wav.byteLength).toBeGreaterThan(44);
 
-    expect(urls).toEqual([
-      "https://prism.auraone.ai/v1/voice/transcribe",
-      "https://prism.auraone.ai/v1/voice/cartesia/stt",
-      "https://prism.auraone.ai/v1/voice/tts",
-      "https://prism.auraone.ai/v1/voice/cartesia/tts/bytes",
+    expect(calls).toEqual([
+      { url: "https://prism.auraone.ai/v1/voice/transcribe" },
+      { url: "https://prism.auraone.ai/v1/voice/cartesia/stt" },
+      { url: "https://prism.auraone.ai/v1/voice/tts", provider: "murf", model: "GEN3" },
+      { url: "https://prism.auraone.ai/v1/voice/tts", provider: "fish-audio", model: "s3-pro" },
+      { url: "https://prism.auraone.ai/v1/voice/cartesia/tts/bytes" },
     ]);
+
+    // When Murf returns 503 and Fish Audio succeeds, agent returns fish-audio with fallbackUsed=true
+    const fishCfg = loadAgentConfig(baseAgentEnv({ TTS_PROVIDER: "murf", FISH_AUDIO_VOICE_ID: "fish_voice_1" }));
+    const fishOnlyFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      if (body.provider === "murf") return new Response("murf down", { status: 503 });
+      expect(body.provider).toBe("fish-audio");
+      expect(body.model).toBe("s3-pro");
+      expect(body.voice_id).toBe("fish_voice_1");
+      return new Response(makeWav(1.0) as unknown as BodyInit, {
+        status: 200,
+        headers: { "content-type": "audio/wav", "x-prism-voice-provider": "fish-audio" },
+      });
+    }) as typeof fetch;
+
+    const fishRes = await synthesizeViaPrism(fishCfg, "Fish fallback test.", fishOnlyFetch);
+    expect(fishRes.provider).toBe("fish-audio");
+    expect(fishRes.fallbackUsed).toBe(true);
   });
 
   it("executes LiveKit partner inference pools with Prism fallback and mints valid HS256 inference JWTs", async () => {

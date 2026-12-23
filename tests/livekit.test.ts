@@ -300,6 +300,15 @@ describe("render.yaml: RingZero LiveKit Agents Render Blueprint invariants", () 
     expect(yaml).toContain("plan: standard");
     expect(yaml).toContain("rootDir: agent");
     expect(yaml).toContain("2027-10-15");
+    expect(yaml).toMatch(/key:\s*TTS_PROVIDER\s*\n\s*value:\s*murf/);
+    expect(yaml).toMatch(/key:\s*PRISM_MNEMOVERSE_ENABLED\s*\n\s*value:\s*"true"/);
+    expect(yaml).toMatch(/key:\s*PRISM_HINDSIGHT_ENABLED\s*\n\s*value:\s*"true"/);
+    expect(yaml).toMatch(/key:\s*LIVEKIT_PARTNER_INFERENCE_ENABLED\s*\n\s*value:\s*"true"/);
+    expect(yaml).toMatch(/key:\s*WEBHOOK_DELIVERY_PROVIDER\s*\n\s*value:\s*native/);
+    expect(yaml).toMatch(/key:\s*DD_ENABLED\s*\n\s*value:\s*"false"/);
+    expect(yaml).toMatch(/key:\s*DD_SITE\s*\n\s*value:\s*datadoghq\.com/);
+    expect(yaml).toMatch(/key:\s*DD_SERVICE\s*\n\s*value:\s*ringzero-livekit-agent/);
+    expect(yaml).toMatch(/key:\s*DD_ENV\s*\n\s*value:\s*production/);
     for (const secretKey of [
       "LIVEKIT_URL",
       "LIVEKIT_API_KEY",
@@ -309,6 +318,9 @@ describe("render.yaml: RingZero LiveKit Agents Render Blueprint invariants", () 
       "MIXPANEL_TOKEN",
       "NANGO_SECRET_KEY",
       "PYAI_API_KEY",
+      "DD_API_KEY",
+      "SVIX_API_KEY",
+      "SENTRY_DSN",
     ]) {
       expect(yaml).toMatch(new RegExp(`key:\\s*${secretKey}\\s*\\n\\s*sync:\\s*false`));
     }

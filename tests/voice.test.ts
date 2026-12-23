@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_VOICE_ID, stt, tts, VoiceError, wavDurationSec } from "../src/core/voice.js";
+import {
+  DEFAULT_FISH_AUDIO_MODEL,
+  DEFAULT_VOICE_ID,
+  parseTtsProvider,
+  stt,
+  tts,
+  VoiceError,
+  wavDurationSec,
+} from "../src/core/voice.js";
 
 /** Build a valid 24 kHz / 16-bit mono PCM WAV of the given duration. */
 export function makeWav(seconds: number, sampleRate = 24000): Uint8Array {
@@ -145,13 +153,38 @@ describe("voice: stt", () => {
     expect(okRes.provider).toBe("murf");
     expect(okRes.fallbackUsed).toBeUndefined();
 
-    // When Prism Murf returns 503 (e.g. post-2027-02-19 cutoff), fall back to Cartesia sonic-3 automatically
-    const fallbackUrls: string[] = [];
-    const fallbackFetch = (async (input: RequestInfo | URL) => {
+    // Waterfall step 1 -> 2: Murf 503 falls back to Fish Audio (s3-pro) first!
+    const fishFallbackBodies: Array<Record<string, unknown>> = [];
+    const murfToFishFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      fallbackUrls.push(url);
-      if (url.endsWith("/v1/voice/tts")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      fishFallbackBodies.push(body);
+      if (url.endsWith("/v1/voice/tts") && body.provider === "murf") {
         return new Response(JSON.stringify({ error: "murf_cutoff_reached" }), { status: 503 });
+      }
+      return new Response(wav as unknown as BodyInit, {
+        status: 200,
+        headers: { "content-type": "audio/wav", "x-prism-voice-provider": "fish-audio" },
+      });
+    }) as typeof fetch;
+
+    const fishFbRes = await tts(
+      { apiKey: "prism-test", ttsProvider: "murf", fetchImpl: murfToFishFetch },
+      "Booking confirmed.",
+    );
+    expect(fishFallbackBodies.map((b) => b.provider)).toEqual(["murf", "fish-audio"]);
+    expect(fishFallbackBodies[1]!.model).toBe(DEFAULT_FISH_AUDIO_MODEL);
+    expect(fishFbRes.provider).toBe("fish-audio");
+    expect(fishFbRes.fallbackUsed).toBe(true);
+
+    // Waterfall step 1 -> 2 -> 3: When both Murf and Fish Audio fail, fall back to Cartesia sonic-3 automatically
+    const fallbackCalls: Array<{ url: string; provider?: unknown }> = [];
+    const fallbackFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      fallbackCalls.push({ url, ...(body.provider ? { provider: body.provider } : {}) });
+      if (url.endsWith("/v1/voice/tts")) {
+        return new Response(JSON.stringify({ error: "upstream_unavailable" }), { status: 503 });
       }
       return new Response(wav as unknown as BodyInit, {
         status: 200,
@@ -160,12 +193,42 @@ describe("voice: stt", () => {
     }) as typeof fetch;
 
     const fbRes = await tts({ apiKey: "prism-test", ttsProvider: "murf", fetchImpl: fallbackFetch }, "Booking confirmed.");
-    expect(fallbackUrls).toEqual([
-      "https://prism.auraone.ai/v1/voice/tts",
-      "https://prism.auraone.ai/v1/voice/cartesia/tts/bytes",
+    expect(fallbackCalls).toEqual([
+      { url: "https://prism.auraone.ai/v1/voice/tts", provider: "murf" },
+      { url: "https://prism.auraone.ai/v1/voice/tts", provider: "fish-audio" },
+      { url: "https://prism.auraone.ai/v1/voice/cartesia/tts/bytes" },
     ]);
     expect(fbRes.provider).toBe("cartesia");
     expect(fbRes.fallbackUsed).toBe(true);
+
+    // Explicit fish-audio provider with s3-pro and Cartesia fallback
+    expect(parseTtsProvider("fish-audio")).toBe("fish-audio");
+    expect(parseTtsProvider("fish_audio")).toBe("fish-audio");
+    const directFishBodies: Array<Record<string, unknown>> = [];
+    const directFishFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      directFishBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(wav as unknown as BodyInit, {
+        status: 200,
+        headers: { "content-type": "audio/wav", "x-prism-voice-provider": "fish-audio" },
+      });
+    }) as typeof fetch;
+    const directFish = await tts(
+      {
+        apiKey: "prism-test",
+        ttsProvider: "fish-audio",
+        fishAudioReferenceId: "ref_fish_01",
+        fetchImpl: directFishFetch,
+      },
+      "Fish Audio primary.",
+    );
+    expect(directFish.provider).toBe("fish-audio");
+    expect(directFish.fallbackUsed).toBeUndefined();
+    expect(directFishBodies[0]).toMatchObject({
+      provider: "fish-audio",
+      model: "s3-pro",
+      reference_id: "ref_fish_01",
+      fallback: true,
+    });
   });
 
   it("routes STT_PROVIDER=deepgram through Prism POST /v1/voice/transcribe (nova-3) and falls back cleanly to Cartesia ink-whisper", async () => {

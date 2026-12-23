@@ -3,11 +3,13 @@
  *
  * Routes:
  *   - STT: Deepgram Nova-3 (`POST /v1/voice/transcribe`) with automatic Cartesia `ink-whisper` fallback
- *   - TTS: Murf GEN3 (`POST /v1/voice/tts`) with automatic Cartesia `sonic-3` fallback
- *   - Caller memory: Mnemoverse recall strictly through Kiro Prism (`X-Prism-Key`).
+ *   - TTS: Murf GEN3 -> Fish Audio (`s3-pro`) -> Cartesia `sonic-3` via Prism `POST /v1/voice/tts`
+ *   - Caller memory: Mnemoverse & Hindsight memory banks strictly through Kiro Prism (`X-Prism-Key`).
  */
 
 import type { AgentConfig, AgentSttProvider, AgentTtsProvider } from "./config.js";
+
+const HINDSIGHT_CUTOFF_ISO = "2027-02-22T00:00:00Z";
 
 export interface PrismSttOutput {
   text: string;
@@ -23,6 +25,15 @@ export interface PrismTtsOutput {
   ttsMs: number;
   provider: AgentTtsProvider;
   fallbackUsed?: boolean;
+}
+
+function normalizeServedTtsProvider(raw: unknown, fallback: AgentTtsProvider): AgentTtsProvider {
+  if (typeof raw !== "string") return fallback;
+  const v = raw.trim().toLowerCase();
+  if (v === "murf") return "murf";
+  if (v === "fish-audio" || v === "fish_audio" || v === "fish") return "fish-audio";
+  if (v === "cartesia") return "cartesia";
+  return fallback;
 }
 
 async function transcribeCartesiaViaPrism(
@@ -168,6 +179,131 @@ async function synthesizeCartesiaViaPrism(
   };
 }
 
+async function parseUnifiedTtsResponse(
+  res: Response,
+  requestedProvider: AgentTtsProvider,
+  ttsMs: number,
+  fallbackUsed: boolean,
+): Promise<PrismTtsOutput> {
+  const ct = (res.headers.get("content-type") ?? "audio/wav").toLowerCase();
+  let wav: Uint8Array;
+  let mime = res.headers.get("content-type") ?? "audio/wav";
+  let servedProvider: AgentTtsProvider = requestedProvider;
+
+  if (ct.includes("application/json")) {
+    const body = (await res.json()) as {
+      audio_base64?: unknown;
+      encodedAudio?: unknown;
+      audio?: unknown;
+      content_type?: unknown;
+      mime?: unknown;
+      provider?: unknown;
+    };
+    const b64 =
+      typeof body.audio_base64 === "string"
+        ? body.audio_base64
+        : typeof body.encodedAudio === "string"
+          ? body.encodedAudio
+          : typeof body.audio === "string"
+            ? body.audio
+            : "";
+    if (!b64) throw new Error(`Prism ${requestedProvider} TTS returned empty audio payload`);
+    wav = Uint8Array.from(Buffer.from(b64.replace(/^data:[^;]+;base64,/, ""), "base64"));
+    if (typeof body.content_type === "string") mime = body.content_type;
+    else if (typeof body.mime === "string") mime = body.mime;
+    servedProvider = normalizeServedTtsProvider(body.provider, requestedProvider);
+  } else {
+    wav = new Uint8Array(await res.arrayBuffer());
+    const providerHdr = res.headers.get("x-prism-voice-provider");
+    if (providerHdr) servedProvider = normalizeServedTtsProvider(providerHdr, requestedProvider);
+  }
+  if (wav.byteLength < 44) {
+    throw new Error(`Prism ${requestedProvider} TTS returned empty audio`);
+  }
+  const usedFallback = fallbackUsed || servedProvider !== requestedProvider;
+  return {
+    wav,
+    mime,
+    ttsMs,
+    provider: servedProvider,
+    ...(usedFallback ? { fallbackUsed: true } : {}),
+  };
+}
+
+async function synthesizeMurfViaPrism(
+  cfg: AgentConfig,
+  transcript: string,
+  fetchImpl: typeof fetch,
+): Promise<PrismTtsOutput> {
+  const started = performance.now();
+  const res = await fetchImpl(`${cfg.prismBaseUrl}/v1/voice/tts`, {
+    method: "POST",
+    headers: {
+      "X-Prism-Key": cfg.prismApiKey,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      provider: "murf",
+      text: transcript,
+      model: cfg.murfTtsModel,
+      voice_id: cfg.murfVoiceId,
+      format: "wav",
+      sample_rate: 24000,
+      language: "en",
+      fallback: true,
+      fallback_provider: "fish-audio",
+      fallback_voices: {
+        cartesia: cfg.cartesiaVoiceId,
+        ...(cfg.fishAudioVoiceId ? { "fish-audio": cfg.fishAudioVoiceId } : {}),
+      },
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const ttsMs = Math.round(performance.now() - started);
+  if (!res.ok) {
+    throw new Error(`Prism Murf TTS failed (HTTP ${res.status})`);
+  }
+  return parseUnifiedTtsResponse(res, "murf", ttsMs, false);
+}
+
+async function synthesizeFishAudioViaPrism(
+  cfg: AgentConfig,
+  transcript: string,
+  fetchImpl: typeof fetch,
+  fallbackUsed: boolean,
+): Promise<PrismTtsOutput> {
+  const started = performance.now();
+  const refId = cfg.fishAudioReferenceId || cfg.fishAudioVoiceId;
+  const res = await fetchImpl(`${cfg.prismBaseUrl}/v1/voice/tts`, {
+    method: "POST",
+    headers: {
+      "X-Prism-Key": cfg.prismApiKey,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      provider: "fish-audio",
+      text: transcript,
+      model: cfg.fishAudioModel,
+      ...(cfg.fishAudioVoiceId ? { voice_id: cfg.fishAudioVoiceId } : {}),
+      ...(refId ? { reference_id: refId } : {}),
+      format: "wav",
+      sample_rate: 24000,
+      language: "en",
+      fallback: true,
+      fallback_provider: "cartesia",
+      fallback_voices: {
+        cartesia: cfg.cartesiaVoiceId,
+      },
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const ttsMs = Math.round(performance.now() - started);
+  if (!res.ok) {
+    throw new Error(`Prism Fish Audio TTS failed (HTTP ${res.status})`);
+  }
+  return parseUnifiedTtsResponse(res, "fish-audio", ttsMs, fallbackUsed);
+}
+
 export async function synthesizeViaPrism(
   cfg: AgentConfig,
   transcript: string,
@@ -175,72 +311,18 @@ export async function synthesizeViaPrism(
 ): Promise<PrismTtsOutput> {
   if (cfg.ttsProvider === "murf") {
     try {
-      const started = performance.now();
-      const res = await fetchImpl(`${cfg.prismBaseUrl}/v1/voice/tts`, {
-        method: "POST",
-        headers: {
-          "X-Prism-Key": cfg.prismApiKey,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          provider: "murf",
-          text: transcript,
-          model: cfg.murfTtsModel,
-          voice_id: cfg.murfVoiceId,
-          format: "wav",
-          sample_rate: 24000,
-          language: "en",
-          fallback_provider: "cartesia",
-        }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      const ttsMs = Math.round(performance.now() - started);
-      if (!res.ok) {
-        throw new Error(`Prism Murf TTS failed (HTTP ${res.status})`);
+      return await synthesizeMurfViaPrism(cfg, transcript, fetchImpl);
+    } catch {
+      try {
+        return await synthesizeFishAudioViaPrism(cfg, transcript, fetchImpl, true);
+      } catch {
+        return synthesizeCartesiaViaPrism(cfg, transcript, fetchImpl, true);
       }
-      const ct = (res.headers.get("content-type") ?? "audio/wav").toLowerCase();
-      let wav: Uint8Array;
-      let mime = res.headers.get("content-type") ?? "audio/wav";
-      let servedProvider: AgentTtsProvider = "murf";
-
-      if (ct.includes("application/json")) {
-        const body = (await res.json()) as {
-          audio_base64?: unknown;
-          encodedAudio?: unknown;
-          audio?: unknown;
-          content_type?: unknown;
-          mime?: unknown;
-          provider?: unknown;
-        };
-        const b64 =
-          typeof body.audio_base64 === "string"
-            ? body.audio_base64
-            : typeof body.encodedAudio === "string"
-              ? body.encodedAudio
-              : typeof body.audio === "string"
-                ? body.audio
-                : "";
-        if (!b64) throw new Error("Prism Murf TTS returned empty audio payload");
-        wav = Uint8Array.from(Buffer.from(b64.replace(/^data:[^;]+;base64,/, ""), "base64"));
-        if (typeof body.content_type === "string") mime = body.content_type;
-        else if (typeof body.mime === "string") mime = body.mime;
-        if (body.provider === "cartesia") servedProvider = "cartesia";
-      } else {
-        wav = new Uint8Array(await res.arrayBuffer());
-        if (res.headers.get("x-prism-voice-provider")?.toLowerCase() === "cartesia") {
-          servedProvider = "cartesia";
-        }
-      }
-      if (wav.byteLength < 44) {
-        throw new Error("Prism Murf TTS returned empty audio");
-      }
-      return {
-        wav,
-        mime,
-        ttsMs,
-        provider: servedProvider,
-        ...(servedProvider !== "murf" ? { fallbackUsed: true } : {}),
-      };
+    }
+  }
+  if (cfg.ttsProvider === "fish-audio") {
+    try {
+      return await synthesizeFishAudioViaPrism(cfg, transcript, fetchImpl, false);
     } catch {
       return synthesizeCartesiaViaPrism(cfg, transcript, fetchImpl, true);
     }
@@ -282,5 +364,112 @@ export async function recallCallerViaPrism(
       .filter((s) => s.trim().length > 0);
   } catch {
     return [];
+  }
+}
+
+export function buildAgentHindsightBankId(callerPhone?: string, tenantId?: string): string {
+  const cleanSeg = (raw: string) =>
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "");
+  const parts = ["ringzero"];
+  if (tenantId?.trim()) parts.push(cleanSeg(tenantId).slice(0, 40));
+  if (callerPhone?.trim()) {
+    const digits = callerPhone.replace(/\D/g, "");
+    if (digits.length >= 7) parts.push("caller-" + digits);
+  }
+  return parts.join("-").slice(0, 128);
+}
+
+export async function recallHindsightViaPrism(
+  cfg: AgentConfig,
+  callerPhone: string,
+  query: string,
+  tenantId?: string,
+  fetchImpl: typeof fetch = fetch,
+  now: Date = new Date(),
+): Promise<string[]> {
+  if (!cfg.hindsightEnabled || !callerPhone.trim()) return [];
+  if (now.getTime() >= Date.parse(HINDSIGHT_CUTOFF_ISO)) return [];
+
+  const bankId = buildAgentHindsightBankId(callerPhone, tenantId);
+  try {
+    const res = await fetchImpl(`${cfg.prismBaseUrl}/v1/hindsight/recall`, {
+      method: "POST",
+      headers: {
+        "X-Prism-Key": cfg.prismApiKey,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        bank_id: bankId,
+        query: query.trim() || "previous caller notes and bookings",
+        budget: "low",
+        limit: 5,
+      }),
+      signal: AbortSignal.timeout(2_500),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{ text?: string; content?: string } | string>;
+      items?: Array<{ text?: string; content?: string } | string>;
+      memories?: Array<{ text?: string; content?: string } | string>;
+    };
+    const items = data.results ?? data.items ?? data.memories ?? [];
+    if (!Array.isArray(items)) return [];
+    return items
+      .map((item) => (typeof item === "string" ? item : item.text || item.content || ""))
+      .filter((s) => s.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export async function retainHindsightViaPrism(
+  cfg: AgentConfig,
+  params: {
+    callerPhone: string;
+    transcript: string;
+    reply: string;
+    tenantId?: string;
+    bookingId?: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (!cfg.hindsightEnabled || !params.callerPhone.trim()) return false;
+  if (now.getTime() >= Date.parse(HINDSIGHT_CUTOFF_ISO)) return false;
+
+  const bankId = buildAgentHindsightBankId(params.callerPhone, params.tenantId);
+  try {
+    const res = await fetchImpl(`${cfg.prismBaseUrl}/v1/hindsight/retain`, {
+      method: "POST",
+      headers: {
+        "X-Prism-Key": cfg.prismApiKey,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        bank_id: bankId,
+        items: [
+          {
+            content: `Caller (${params.callerPhone}): ${params.transcript}\nAssistant: ${params.reply}`,
+            context: "ringzero_livekit_call",
+            metadata: {
+              app: "ringzero",
+              source: "livekit-agent",
+              phone: params.callerPhone,
+              ...(params.tenantId ? { tenantId: params.tenantId } : {}),
+              ...(params.bookingId ? { bookingId: params.bookingId } : {}),
+            },
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(3_500),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }

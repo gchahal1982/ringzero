@@ -2,6 +2,7 @@
 // (book_slot, send_sms) -> Cartesia TTS. Pure orchestration; all I/O is injected.
 
 import { BUSINESS, dateParts, smsConfirmation } from "./business.js";
+import { mergeCallerMemories } from "./hindsight.js";
 import {
   formatCallerMemoryPrompt,
   type CallerMemory,
@@ -37,6 +38,7 @@ export interface TurnDeps {
   tts?: (text: string) => Promise<DeskTtsResult>;
   store: DeskStore;
   memory?: CallerMemoryHook;
+  hindsight?: CallerMemoryHook;
   waitUntil?: (promise: Promise<unknown>) => void;
   now?: () => Date;
   newId?: () => string;
@@ -166,12 +168,16 @@ export async function runTurn(input: {
   });
 
   let callerMemory: CallerMemory | null = input.callerMemory ?? null;
-  if (!callerMemory && deps.memory && input.callerPhone) {
-    try {
-      callerMemory = await deps.memory.recall(input.callerPhone, input.transcript);
-    } catch {
-      callerMemory = null;
-    }
+  if (!callerMemory && input.callerPhone && (deps.memory || deps.hindsight)) {
+    const [mnemoRes, hindsightRes] = await Promise.all([
+      deps.memory
+        ? deps.memory.recall(input.callerPhone, input.transcript).catch(() => null)
+        : Promise.resolve(null),
+      deps.hindsight
+        ? deps.hindsight.recall(input.callerPhone, input.transcript).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    callerMemory = mergeCallerMemories(mnemoRes, hindsightRes);
   }
 
   const messages: ChatMessage[] = [
@@ -293,19 +299,23 @@ export async function runTurn(input: {
   await deps.store.addCall(record);
 
   const memoryPhone = decision.phone ?? input.callerPhone;
-  if (deps.memory && memoryPhone) {
+  if ((deps.memory || deps.hindsight) && memoryPhone) {
     const callerName = decision.callerName ?? callerMemory?.callerName;
-    const writePromise = Promise.resolve()
-      .then(() =>
-        deps.memory!.retain({
-          phone: memoryPhone,
-          ...(callerName ? { callerName } : {}),
-          transcript: input.transcript,
-          reply: decision.speech,
-          booking,
-        }),
-      )
-      .catch(() => undefined);
+    const entry: CallerMemoryWrite = {
+      phone: memoryPhone,
+      ...(callerName ? { callerName } : {}),
+      transcript: input.transcript,
+      reply: decision.speech,
+      booking,
+    };
+    const writes: Array<Promise<unknown>> = [];
+    if (deps.memory) {
+      writes.push(Promise.resolve().then(() => deps.memory!.retain(entry)).catch(() => undefined));
+    }
+    if (deps.hindsight) {
+      writes.push(Promise.resolve().then(() => deps.hindsight!.retain(entry)).catch(() => undefined));
+    }
+    const writePromise = Promise.allSettled(writes).then(() => undefined);
     if (typeof deps.waitUntil === "function") {
       deps.waitUntil(writePromise);
     } else {

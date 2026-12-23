@@ -14,7 +14,18 @@ import {
   synthesizeViaLiveKitPartner,
   transcribeViaLiveKitPartner,
 } from "./partner-inference.js";
-import { recallCallerViaPrism, synthesizeViaPrism, transcribeViaPrism } from "./prism-voice.js";
+import {
+  recallCallerViaPrism,
+  recallHindsightViaPrism,
+  retainHindsightViaPrism,
+  synthesizeViaPrism,
+  transcribeViaPrism,
+} from "./prism-voice.js";
+import {
+  emitAgentDatadogLog,
+  emitAgentDatadogMetric,
+  telemetryTargetFromConfig,
+} from "./telemetry.js";
 
 export interface LiveKitRoomSessionContext {
   roomName: string;
@@ -181,9 +192,13 @@ export async function handleLiveKitVoiceTurn(
   now: Date = new Date(),
 ): Promise<VoiceTurnPipelineOutput> {
   const sttOut = await resolveStt(cfg, audioBytes, mime, fetchImpl, now);
-  const priorMemories = session.callerPhone
-    ? await recallCallerViaPrism(cfg, session.callerPhone, sttOut.text, session.tenantId, fetchImpl)
-    : [];
+  const [mnemoMemories, hindsightMemories] = session.callerPhone
+    ? await Promise.all([
+        recallCallerViaPrism(cfg, session.callerPhone, sttOut.text, session.tenantId, fetchImpl),
+        recallHindsightViaPrism(cfg, session.callerPhone, sttOut.text, session.tenantId, fetchImpl, now),
+      ])
+    : [[], []];
+  const priorMemories = Array.from(new Set([...mnemoMemories, ...hindsightMemories]));
 
   const desk = await dispatchTurnToRingZeroDesk(
     cfg,
@@ -196,6 +211,49 @@ export async function handleLiveKitVoiceTurn(
     },
     fetchImpl,
   );
+
+  if (session.callerPhone && cfg.hindsightEnabled) {
+    void retainHindsightViaPrism(
+      cfg,
+      {
+        callerPhone: session.callerPhone,
+        transcript: sttOut.text,
+        reply: desk.reply,
+        ...(session.tenantId ? { tenantId: session.tenantId } : {}),
+        ...(desk.booking?.id ? { bookingId: desk.booking.id } : {}),
+      },
+      fetchImpl,
+      now,
+    ).catch(() => undefined);
+  }
+
+  const telemetryTarget = telemetryTargetFromConfig(cfg);
+  if (telemetryTarget.ddEnabled && telemetryTarget.ddApiKey) {
+    void emitAgentDatadogLog(
+      telemetryTarget,
+      {
+        event: "ringzero_agent_voice_turn",
+        message: `Handled voice turn in ${session.roomName}`,
+        attributes: {
+          roomName: session.roomName,
+          sttRoute: sttOut.route,
+          outcome: desk.outcome,
+          booked: Boolean(desk.booking),
+        },
+      },
+      fetchImpl,
+    );
+    void emitAgentDatadogMetric(
+      telemetryTarget,
+      {
+        name: "ringzero.agent.voice_turns",
+        value: 1,
+        type: "count",
+        tags: [`outcome:${desk.outcome}`, `stt_route:${sttOut.route}`],
+      },
+      fetchImpl,
+    );
+  }
 
   if (desk.audioBase64) {
     const buf = Uint8Array.from(Buffer.from(desk.audioBase64, "base64"));

@@ -40,6 +40,11 @@ import {
 import { BUSINESS, dateParts } from "../../src/core/business.js";
 import { runTurn, type DeskStore } from "../../src/core/desk.js";
 import {
+  hindsightConfigured,
+  recallHindsightMemory,
+  retainHindsightMemory,
+} from "../../src/core/hindsight.js";
+import {
   LiveKitError,
   livekitConfigured,
   mintLiveKitRoomToken,
@@ -63,10 +68,22 @@ import {
   triggerPyaiOutboundCall,
   type PyaiCallKind,
 } from "../../src/core/pyai.js";
-import { emitTelemetry, telemetryConfigured } from "../../src/core/telemetry.js";
+import {
+  dispatchWebhookEvent,
+  isRingZeroWebhookEvent,
+  isSvixDeliveryActive,
+  webhookDeliveryConfigured,
+} from "../../src/core/svix.js";
+import {
+  emitDatadogMetric,
+  emitTelemetry,
+  reportSentryError,
+  telemetryConfigured,
+} from "../../src/core/telemetry.js";
 import type { Booking, CallRecord } from "../../src/core/types.js";
 import {
   DEFAULT_DEEPGRAM_STT_MODEL,
+  DEFAULT_FISH_AUDIO_MODEL,
   DEFAULT_MURF_TTS_MODEL,
   parseSttProvider,
   parseTtsProvider,
@@ -91,9 +108,14 @@ export interface Env {
   FIREWORKS_BASE_URL?: string;
   PRISM_BASE_URL?: string;
   PRISM_MNEMOVERSE_ENABLED?: string;
+  PRISM_HINDSIGHT_ENABLED?: string;
   TTS_PROVIDER?: string;
   MURF_VOICE_ID?: string;
   MURF_TTS_MODEL?: string;
+  FISH_AUDIO_VOICE_ID?: string;
+  FISH_AUDIO_TTS_MODEL?: string;
+  FISH_AUDIO_MODEL?: string;
+  FISH_AUDIO_REFERENCE_ID?: string;
   STT_PROVIDER?: string;
   DEEPGRAM_STT_MODEL?: string;
   LIVEKIT_URL?: string;
@@ -108,16 +130,28 @@ export interface Env {
   PYAI_HARD_CAP_USD?: string;
   NANGO_SECRET_KEY?: string;
   NANGO_BASE_URL?: string;
+  WEBHOOK_DELIVERY_PROVIDER?: string;
+  SVIX_API_KEY?: string;
+  SVIX_AUTH_TOKEN?: string;
+  SVIX_API_URL?: string;
+  RINGZERO_WEBHOOK_URL?: string;
+  RINGZERO_WEBHOOK_SECRET?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRICE_MONTHLY?: string;
   STRIPE_PRICE_ANNUAL?: string;
   POSTHOG_API_KEY?: string;
   POSTHOG_HOST?: string;
+  DD_ENABLED?: string;
   DD_API_KEY?: string;
   DD_SITE?: string;
+  DD_SERVICE?: string;
+  DD_ENV?: string;
   MIXPANEL_TOKEN?: string;
   MIXPANEL_HOST?: string;
+  SENTRY_DSN?: string;
+  SENTRY_ENVIRONMENT?: string;
+  SENTRY_RELEASE?: string;
   DESK?: KVLike;
 }
 
@@ -445,6 +479,11 @@ async function handleTurn(
   const nexusKey = env.FIREWORKS_API_KEY;
   const voiceKey = env.PRISM_API_KEY;
   const memoryActive = mnemoverseConfigured(env).active;
+  const hindsightActive = hindsightConfigured(env).active;
+  const tenantId =
+    typeof body.tenantId === "string" && body.tenantId.trim().length > 0 && body.tenantId.trim().length <= 80
+      ? body.tenantId.trim()
+      : undefined;
 
   try {
     const result = await runTurn({
@@ -465,12 +504,16 @@ async function handleTurn(
           ? {
               tts: async (text: string) => {
                 const ttsProvider = parseTtsProvider(env.TTS_PROVIDER);
+                const fishModel = env.FISH_AUDIO_TTS_MODEL?.trim() || env.FISH_AUDIO_MODEL?.trim();
                 const t = await tts(
                   {
                     apiKey: voiceKey,
                     ttsProvider,
                     ...(env.MURF_VOICE_ID ? { murfVoiceId: env.MURF_VOICE_ID } : {}),
                     ...(env.MURF_TTS_MODEL ? { murfModel: env.MURF_TTS_MODEL } : {}),
+                    ...(env.FISH_AUDIO_VOICE_ID ? { fishAudioVoiceId: env.FISH_AUDIO_VOICE_ID } : {}),
+                    ...(fishModel ? { fishAudioModel: fishModel } : {}),
+                    ...(env.FISH_AUDIO_REFERENCE_ID ? { fishAudioReferenceId: env.FISH_AUDIO_REFERENCE_ID } : {}),
                     ...(env.PRISM_BASE_URL ? { baseUrl: env.PRISM_BASE_URL } : {}),
                   },
                   text,
@@ -487,8 +530,29 @@ async function handleTurn(
         ...(memoryActive
           ? {
               memory: {
-                recall: (phone, query) => recallCallerMemory(env, { phone, query }),
-                retain: (entry) => retainCallerMemory(env, entry),
+                recall: (phone, query) =>
+                  recallCallerMemory(env, { phone, query, ...(tenantId ? { tenantId } : {}) }),
+                retain: (entry) =>
+                  retainCallerMemory(env, { ...entry, ...(tenantId ? { tenantId } : {}) }),
+              },
+            }
+          : {}),
+        ...(hindsightActive
+          ? {
+              hindsight: {
+                recall: (phone, query) =>
+                  recallHindsightMemory(env, {
+                    phone,
+                    query,
+                    businessName: BUSINESS.name,
+                    ...(tenantId ? { tenantId } : {}),
+                  }),
+                retain: (entry) =>
+                  retainHindsightMemory(env, {
+                    ...entry,
+                    businessName: BUSINESS.name,
+                    ...(tenantId ? { tenantId } : {}),
+                  }),
               },
             }
           : {}),
@@ -536,6 +600,33 @@ async function handleTurn(
         waitUntil,
       );
 
+      emitDatadogMetric(
+        env,
+        {
+          name: "ringzero.bookings.created",
+          value: 1,
+          type: "count",
+          tags: [`slot:${result.record.booking.slot}`],
+        },
+        waitUntil,
+      );
+
+      if (isSvixDeliveryActive(env) || Boolean(env.RINGZERO_WEBHOOK_URL?.trim())) {
+        const webhookTask = dispatchWebhookEvent({
+          env,
+          tenantId: tenantId ?? "default",
+          eventId: `evt_booking_${result.record.booking.id}`,
+          eventType: "booking.created",
+          data: {
+            callId: result.record.id,
+            booking: result.record.booking,
+            businessName: BUSINESS.name,
+          },
+        }).catch(() => undefined);
+        if (waitUntil) waitUntil(webhookTask);
+        else void webhookTask;
+      }
+
       const outboundPhone = result.record.booking.phone ?? callerPhone;
       if (outboundPhone && pyaiConfigured(env).configured) {
         const pyaiTask = triggerPyaiOutboundCall({
@@ -574,8 +665,10 @@ async function handleTurn(
       return json({ error: "nexus_error", message: err.message, code: err.code, status: err.status }, 502);
     }
     if (err instanceof VoiceError) {
+      reportSentryError(env, err, { route: "/api/turn", method: "POST", tags: { error_kind: "voice" } }, waitUntil);
       return json({ error: "voice_error", message: err.message, code: err.code, status: err.status }, 502);
     }
+    reportSentryError(env, err, { route: "/api/turn", method: "POST", tags: { error_kind: "turn_failed" } }, waitUntil);
     return json({ error: "turn_failed", message: err instanceof Error ? err.message : "unknown error" }, 500);
   }
 }
@@ -878,6 +971,63 @@ async function handleCalendarSync(
   return json(result);
 }
 
+async function handleWebhookDispatch(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return badRequest("body must be a JSON object");
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return badRequest("body must be JSON");
+  }
+
+  const tenantId = typeof body.tenantId === "string" && body.tenantId.trim() ? body.tenantId.trim() : "default";
+  const eventType = typeof body.eventType === "string" ? body.eventType.trim() : "";
+  if (!isRingZeroWebhookEvent(eventType)) {
+    return badRequest("eventType must be one of call.completed, booking.created, telephony.provisioned, reminder.sent");
+  }
+  const eventId =
+    typeof body.eventId === "string" && body.eventId.trim()
+      ? body.eventId.trim()
+      : `evt_${crypto.randomUUID().slice(0, 12)}`;
+  const data =
+    body.data && typeof body.data === "object" && !Array.isArray(body.data)
+      ? (body.data as Record<string, unknown>)
+      : {};
+  const nativeUrl = typeof body.nativeUrl === "string" && body.nativeUrl.trim() ? body.nativeUrl.trim() : undefined;
+
+  const outcome = await dispatchWebhookEvent({
+    env,
+    tenantId,
+    eventId,
+    eventType,
+    data,
+    ...(nativeUrl ? { nativeUrl } : {}),
+  });
+
+  if (!outcome.ok) {
+    return json({ error: outcome.error, provider: outcome.provider, status: outcome.status ?? 502 }, 502);
+  }
+
+  if (!outcome.skipped) {
+    emitTelemetry(
+      env,
+      {
+        event: "ringzero_webhook_dispatched",
+        distinctId: eventId,
+        properties: { provider: outcome.provider, eventType, tenantId },
+      },
+      waitUntil,
+    );
+  }
+
+  return json(outcome, outcome.skipped ? 200 : 202);
+}
+
 // ---------------------------------------------------------------------------
 // Handlers — Commercial Billing & Funnel Telemetry
 // ---------------------------------------------------------------------------
@@ -1063,6 +1213,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       livekit: livekitConfigured(env),
       pyai: pyaiConfigured(env),
       mnemoverse: mnemoverseConfigured(env),
+      hindsight: hindsightConfigured(env),
+      webhooks: webhookDeliveryConfigured(env),
       nango: {
         configured: nangoConfigured(env).configured,
         providers: nangoConfigured(env).providers,
@@ -1079,7 +1231,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       voice:
         parseTtsProvider(env.TTS_PROVIDER) === "murf"
           ? `murf/${env.MURF_TTS_MODEL?.trim() || DEFAULT_MURF_TTS_MODEL}`
-          : "cartesia/sonic-3",
+          : parseTtsProvider(env.TTS_PROVIDER) === "fish-audio"
+            ? `fish-audio/${env.FISH_AUDIO_TTS_MODEL?.trim() || env.FISH_AUDIO_MODEL?.trim() || DEFAULT_FISH_AUDIO_MODEL}`
+            : "cartesia/sonic-3",
       voiceProviders: {
         tts: parseTtsProvider(env.TTS_PROVIDER),
         stt: parseSttProvider(env.STT_PROVIDER),
@@ -1130,6 +1284,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     if (method !== "POST") return methodNotAllowed();
     return handleCalendarSync(request, env, waitUntil);
   }
+  if (route === "webhooks/dispatch") {
+    if (method !== "POST") return methodNotAllowed();
+    return handleWebhookDispatch(request, env, waitUntil);
+  }
   if (route === "turn") {
     if (method !== "POST") return methodNotAllowed();
     return handleTurn(request, env, waitUntil);
@@ -1166,6 +1324,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         "GET /api/telephony/pyai-ledger",
         "GET /api/integrations/calendar/status",
         "POST /api/integrations/calendar/sync",
+        "POST /api/webhooks/dispatch",
         "POST /api/turn",
         "GET /api/billing/plans",
         "POST /api/billing/checkout",

@@ -42,7 +42,7 @@ afterEach(() => {
 
 describe("billing: health & plans", () => {
   it("reports billing & telemetry readiness without leaking secrets", async () => {
-    const env = makeEnv({ POSTHOG_API_KEY: "phc_secret_val", DD_API_KEY: "dd_secret_val" });
+    const env = makeEnv({ POSTHOG_API_KEY: "phc_secret_val", DD_ENABLED: "true", DD_API_KEY: "dd_secret_val" });
     const res = await onRequest({ request: req("/api/health"), env });
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -96,7 +96,7 @@ describe("billing: checkout", () => {
     }) as typeof fetch;
 
     const pending: Array<Promise<unknown>> = [];
-    const env = makeEnv({ POSTHOG_API_KEY: "phc_test_key", POSTHOG_HOST: "https://us.i.posthog.com", DD_API_KEY: "dd_test_key", DD_SITE: "datadoghq.com" });
+    const env = makeEnv({ POSTHOG_API_KEY: "phc_test_key", POSTHOG_HOST: "https://us.i.posthog.com", DD_ENABLED: "true", DD_API_KEY: "dd_test_key", DD_SITE: "datadoghq.com" });
     const res = await onRequest({
       request: req("/api/billing/checkout", {
         method: "POST",
@@ -285,7 +285,7 @@ describe("telemetry: turn + client events", () => {
     }) as typeof fetch;
 
     const pending: Array<Promise<unknown>> = [];
-    const env = makeEnv({ POSTHOG_API_KEY: "phc_test", DD_API_KEY: "dd_test" });
+    const env = makeEnv({ POSTHOG_API_KEY: "phc_test", DD_ENABLED: "true", DD_API_KEY: "dd_test" });
 
     const turnRes = await onRequest({
       request: req("/api/turn", {

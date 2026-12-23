@@ -1,5 +1,5 @@
 // Prism voice lane:
-//   - TTS: optional Murf GEN3 via Prism POST /v1/voice/tts (automatic fallback to Cartesia sonic-3)
+//   - TTS: Murf GEN3 -> Fish Audio (s3-pro) -> Cartesia sonic-3 via Prism POST /v1/voice/tts
 //   - STT: optional Deepgram Nova-3 via Prism POST /v1/voice/transcribe (automatic fallback to Cartesia ink-whisper)
 // Keys are passed in by the caller (env on the server); never bundled client-side.
 
@@ -9,13 +9,17 @@ export const DEFAULT_STT_MODEL = "ink-whisper";
 
 export const DEFAULT_MURF_VOICE_ID = "en-US-natalie";
 export const DEFAULT_MURF_TTS_MODEL = "GEN3";
+export const DEFAULT_FISH_AUDIO_MODEL = "s3-pro";
 export const DEFAULT_DEEPGRAM_STT_MODEL = "nova-3";
 
-export type TtsProvider = "cartesia" | "murf";
+export type TtsProvider = "cartesia" | "murf" | "fish-audio";
 export type SttProvider = "cartesia" | "deepgram";
 
 export function parseTtsProvider(raw?: string): TtsProvider {
-  return raw?.trim().toLowerCase() === "murf" ? "murf" : "cartesia";
+  const v = raw?.trim().toLowerCase();
+  if (v === "murf") return "murf";
+  if (v === "fish-audio" || v === "fish_audio" || v === "fish") return "fish-audio";
+  return "cartesia";
 }
 
 export function parseSttProvider(raw?: string): SttProvider {
@@ -43,6 +47,9 @@ export interface VoiceConfig {
   ttsProvider?: TtsProvider;
   murfVoiceId?: string;
   murfModel?: string;
+  fishAudioVoiceId?: string;
+  fishAudioModel?: string;
+  fishAudioReferenceId?: string;
   sttProvider?: SttProvider;
   deepgramModel?: string;
   diarize?: boolean;
@@ -150,46 +157,25 @@ async function ttsCartesia(cfg: VoiceConfig, text: string, fallbackUsed = false)
   return out;
 }
 
-async function ttsMurfViaPrism(cfg: VoiceConfig, text: string): Promise<TtsResult> {
-  const fetchImpl = cfg.fetchImpl ?? fetch;
-  const started = performance.now();
-  let res: Response;
-  try {
-    res = await fetchImpl(baseOf(cfg) + "/v1/voice/tts", {
-      method: "POST",
-      headers: {
-        "X-Prism-Key": cfg.apiKey,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        provider: "murf",
-        text,
-        model: cfg.murfModel ?? DEFAULT_MURF_TTS_MODEL,
-        voice_id: cfg.murfVoiceId ?? DEFAULT_MURF_VOICE_ID,
-        format: "wav",
-        sample_rate: 24000,
-        language: "en",
-        fallback_provider: "cartesia",
-      }),
-    });
-  } catch (err) {
-    throw new VoiceError(
-      "could not reach Prism Murf TTS: " + (err instanceof Error ? err.message : String(err)),
-      { status: 0, code: "network_error" },
-    );
-  }
-  const ms = Math.round(performance.now() - started);
-  if (!res.ok) {
-    throw new VoiceError("Prism Murf TTS failed (HTTP " + res.status + ")", {
-      status: res.status,
-      code: "http_" + res.status,
-    });
-  }
+function normalizeServedTtsProvider(raw: unknown, defaultProvider: TtsProvider): TtsProvider {
+  if (typeof raw !== "string") return defaultProvider;
+  const v = raw.trim().toLowerCase();
+  if (v === "murf") return "murf";
+  if (v === "fish-audio" || v === "fish_audio" || v === "fish") return "fish-audio";
+  if (v === "cartesia") return "cartesia";
+  return defaultProvider;
+}
 
+async function parsePrismUnifiedTtsResponse(
+  res: Response,
+  requestedProvider: TtsProvider,
+  ms: number,
+  fallbackUsed: boolean,
+): Promise<TtsResult> {
   const contentType = (res.headers.get("content-type") ?? "audio/wav").toLowerCase();
   let buf: Uint8Array;
   let mime = res.headers.get("content-type") ?? "audio/wav";
-  let servedProvider: TtsProvider = "murf";
+  let servedProvider: TtsProvider = requestedProvider;
 
   if (contentType.includes("application/json")) {
     const payload = (await res.json()) as {
@@ -209,7 +195,7 @@ async function ttsMurfViaPrism(cfg: VoiceConfig, text: string): Promise<TtsResul
             ? payload.audio
             : "";
     if (!b64) {
-      throw new VoiceError("Prism Murf TTS returned no audio payload", {
+      throw new VoiceError(`Prism ${requestedProvider} TTS returned no audio payload`, {
         status: res.status,
         code: "empty_audio",
       });
@@ -217,36 +203,139 @@ async function ttsMurfViaPrism(cfg: VoiceConfig, text: string): Promise<TtsResul
     buf = base64ToBytes(b64);
     if (typeof payload.content_type === "string") mime = payload.content_type;
     else if (typeof payload.mime === "string") mime = payload.mime;
-    if (payload.provider === "cartesia") servedProvider = "cartesia";
+    servedProvider = normalizeServedTtsProvider(payload.provider, requestedProvider);
   } else {
     buf = new Uint8Array(await res.arrayBuffer());
-    const providerHdr = res.headers.get("x-prism-voice-provider")?.toLowerCase();
-    if (providerHdr === "cartesia") servedProvider = "cartesia";
+    const providerHdr = res.headers.get("x-prism-voice-provider");
+    if (providerHdr) servedProvider = normalizeServedTtsProvider(providerHdr, requestedProvider);
   }
 
   if (buf.byteLength < 44) {
-    throw new VoiceError("Prism Murf TTS returned an empty body", {
+    throw new VoiceError(`Prism ${requestedProvider} TTS returned an empty body`, {
       status: res.status,
       code: "empty_audio",
     });
   }
 
   const durationSec = wavDurationSec(buf);
+  const usedFallback = fallbackUsed || servedProvider !== requestedProvider;
   const out: TtsResult = {
     wav: buf,
     mime,
     ms,
     provider: servedProvider,
-    ...(servedProvider !== "murf" ? { fallbackUsed: true } : {}),
+    ...(usedFallback ? { fallbackUsed: true } : {}),
   };
   if (durationSec !== undefined) out.durationSec = durationSec;
   return out;
+}
+
+async function ttsMurfViaPrism(cfg: VoiceConfig, text: string): Promise<TtsResult> {
+  const fetchImpl = cfg.fetchImpl ?? fetch;
+  const started = performance.now();
+  let res: Response;
+  try {
+    res = await fetchImpl(baseOf(cfg) + "/v1/voice/tts", {
+      method: "POST",
+      headers: {
+        "X-Prism-Key": cfg.apiKey,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        provider: "murf",
+        text,
+        model: cfg.murfModel ?? DEFAULT_MURF_TTS_MODEL,
+        voice_id: cfg.murfVoiceId ?? DEFAULT_MURF_VOICE_ID,
+        format: "wav",
+        sample_rate: 24000,
+        language: "en",
+        fallback: true,
+        fallback_provider: "fish-audio",
+        fallback_voices: {
+          cartesia: cfg.voiceId ?? DEFAULT_VOICE_ID,
+          ...(cfg.fishAudioVoiceId ? { "fish-audio": cfg.fishAudioVoiceId } : {}),
+        },
+      }),
+    });
+  } catch (err) {
+    throw new VoiceError(
+      "could not reach Prism Murf TTS: " + (err instanceof Error ? err.message : String(err)),
+      { status: 0, code: "network_error" },
+    );
+  }
+  const ms = Math.round(performance.now() - started);
+  if (!res.ok) {
+    throw new VoiceError("Prism Murf TTS failed (HTTP " + res.status + ")", {
+      status: res.status,
+      code: "http_" + res.status,
+    });
+  }
+  return parsePrismUnifiedTtsResponse(res, "murf", ms, false);
+}
+
+async function ttsFishAudioViaPrism(
+  cfg: VoiceConfig,
+  text: string,
+  fallbackUsed = false,
+): Promise<TtsResult> {
+  const fetchImpl = cfg.fetchImpl ?? fetch;
+  const started = performance.now();
+  const referenceId = cfg.fishAudioReferenceId?.trim() || cfg.fishAudioVoiceId?.trim();
+  let res: Response;
+  try {
+    res = await fetchImpl(baseOf(cfg) + "/v1/voice/tts", {
+      method: "POST",
+      headers: {
+        "X-Prism-Key": cfg.apiKey,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        provider: "fish-audio",
+        text,
+        model: cfg.fishAudioModel ?? DEFAULT_FISH_AUDIO_MODEL,
+        ...(cfg.fishAudioVoiceId?.trim() ? { voice_id: cfg.fishAudioVoiceId.trim() } : {}),
+        ...(referenceId ? { reference_id: referenceId } : {}),
+        format: "wav",
+        sample_rate: 24000,
+        language: "en",
+        fallback: true,
+        fallback_provider: "cartesia",
+        fallback_voices: {
+          cartesia: cfg.voiceId ?? DEFAULT_VOICE_ID,
+        },
+      }),
+    });
+  } catch (err) {
+    throw new VoiceError(
+      "could not reach Prism Fish Audio TTS: " + (err instanceof Error ? err.message : String(err)),
+      { status: 0, code: "network_error" },
+    );
+  }
+  const ms = Math.round(performance.now() - started);
+  if (!res.ok) {
+    throw new VoiceError("Prism Fish Audio TTS failed (HTTP " + res.status + ")", {
+      status: res.status,
+      code: "http_" + res.status,
+    });
+  }
+  return parsePrismUnifiedTtsResponse(res, "fish-audio", ms, fallbackUsed);
 }
 
 export async function tts(cfg: VoiceConfig, text: string): Promise<TtsResult> {
   if (cfg.ttsProvider === "murf") {
     try {
       return await ttsMurfViaPrism(cfg, text);
+    } catch {
+      try {
+        return await ttsFishAudioViaPrism(cfg, text, true);
+      } catch {
+        return ttsCartesia(cfg, text, true);
+      }
+    }
+  }
+  if (cfg.ttsProvider === "fish-audio") {
+    try {
+      return await ttsFishAudioViaPrism(cfg, text, false);
     } catch {
       return ttsCartesia(cfg, text, true);
     }

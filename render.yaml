@@ -35,13 +35,15 @@ services:
       - key: RINGZERO_API_URL
         value: https://ringzero.auraone.ai
       - key: PRISM_MNEMOVERSE_ENABLED
-        value: "false"
+        value: "true"
+      - key: PRISM_HINDSIGHT_ENABLED
+        value: "true"
       - key: TTS_PROVIDER
-        value: cartesia
+        value: murf
       - key: STT_PROVIDER
         value: cartesia
       - key: LIVEKIT_PARTNER_INFERENCE_ENABLED
-        value: "false"
+        value: "true"
       - key: LIVEKIT_INFERENCE_PREFER_PRISM_FIRST
         value: "true"
       - key: LIVEKIT_INFERENCE_STT_MODEL
@@ -50,6 +52,16 @@ services:
         value: cartesia/sonic-3
       - key: LIVEKIT_INFERENCE_LLM_MODEL
         value: openai/gpt-4.1-mini
+      - key: WEBHOOK_DELIVERY_PROVIDER
+        value: native
+      - key: DD_ENABLED
+        value: "false"
+      - key: DD_SITE
+        value: datadoghq.com
+      - key: DD_SERVICE
+        value: ringzero-livekit-agent
+      - key: DD_ENV
+        value: production
       - key: LIVEKIT_URL
         sync: false
       - key: LIVEKIT_API_KEY
@@ -67,4 +79,10 @@ services:
       - key: NANGO_SECRET_KEY
         sync: false
       - key: PYAI_API_KEY
+        sync: false
+      - key: DD_API_KEY
+        sync: false
+      - key: SVIX_API_KEY
+        sync: false
+      - key: SENTRY_DSN
         sync: false

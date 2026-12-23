@@ -14,6 +14,13 @@ import { fileURLToPath } from "node:url";
 import { defineAgent } from "@livekit/agents";
 import { loadAgentConfig, readinessSummary, type AgentConfig } from "./config.js";
 import { buildPartnerInferencePlan } from "./partner-inference.js";
+import {
+  emitAgentDatadogLog,
+  emitAgentDatadogMetric,
+  reportAgentSentryError,
+  telemetryTargetFromConfig,
+  telemetryTargetFromEnv,
+} from "./telemetry.js";
 
 export {
   extractSessionContext,
@@ -51,14 +58,41 @@ async function main(): Promise<void> {
   const summary = readinessSummary();
   console.log("[ringzero-livekit-agent] boot", JSON.stringify(summary));
 
+  const bootTelemetry = telemetryTargetFromEnv();
+  process.on("unhandledRejection", (reason) => {
+    void reportAgentSentryError(bootTelemetry, reason, { hook: "unhandledRejection" });
+  });
+  process.on("uncaughtException", (err) => {
+    void reportAgentSentryError(bootTelemetry, err, { hook: "uncaughtException" });
+  });
+
   let cfg: AgentConfig;
   try {
     cfg = loadAgentConfig();
   } catch (err) {
     console.error("[ringzero-livekit-agent] startup_blocked:", err instanceof Error ? err.message : String(err));
+    void reportAgentSentryError(bootTelemetry, err, { phase: "startup" });
     process.exitCode = 1;
     return;
   }
+
+  const telemetry = telemetryTargetFromConfig(cfg);
+  void emitAgentDatadogLog(telemetry, {
+    event: "ringzero_agent_boot",
+    message: `ringzero-livekit-agent starting (tts=${cfg.ttsProvider}, stt=${cfg.sttProvider})`,
+    attributes: {
+      ttsProvider: cfg.ttsProvider,
+      sttProvider: cfg.sttProvider,
+      mnemoverseEnabled: cfg.mnemoverseEnabled,
+      hindsightEnabled: cfg.hindsightEnabled,
+    },
+  });
+  void emitAgentDatadogMetric(telemetry, {
+    name: "ringzero.agent.boot",
+    value: 1,
+    type: "count",
+    tags: [`tts:${cfg.ttsProvider}`, `stt:${cfg.sttProvider}`],
+  });
 
   const partnerPlan = buildPartnerInferencePlan(cfg.partnerInference);
   if (partnerPlan.downgradeReminderDue) {
